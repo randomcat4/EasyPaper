@@ -11,10 +11,11 @@ from fastapi import APIRouter
 from ...config.schema import ModelConfig
 from ..base import BaseAgent
 from .router import create_parse_router
+from .parse_helpers import extract_bytes_text, extract_pdf_text
 
 
 UNDERSTAND_PROMPT = """You are a helpful assistant that helps to understand paper.
-User will provide you the raw contents of the paper within a <paper> tag. 
+User will provide you the raw contents of the paper within a <paper> tag.
 Please use critical thinking to understand the paper and provide a summary of the paper.
 
 Please summarize the paper from following aspects:
@@ -38,57 +39,8 @@ Please output in JSON format.
 }
 """
 
-MAX_TEXT_CHARS = 48_000
 MAX_RETRIES = 3
 RETRY_BASE_WAIT = 3
-
-
-def _extract_pdf_text(path: str) -> str:
-    """
-    Extract text from a PDF using PyMuPDF (fitz).
-    - **Description**:
-        - Falls back gracefully if the file cannot be read.
-        - Truncates to MAX_TEXT_CHARS to stay within LLM context limits.
-
-    - **Args**:
-        - `path` (str): Absolute path to the PDF file.
-
-    - **Returns**:
-        - `str`: Extracted text content.
-    """
-    import fitz
-    doc = fitz.open(path)
-    pages = []
-    for page in doc:
-        pages.append(page.get_text())
-    doc.close()
-    text = "\n\n".join(pages)
-    if len(text) > MAX_TEXT_CHARS:
-        text = text[:MAX_TEXT_CHARS] + "\n... [truncated]"
-    return text
-
-
-def _extract_bytes_text(content: IO[bytes]) -> str:
-    """
-    Extract text from in-memory PDF bytes using PyMuPDF.
-
-    - **Args**:
-        - `content` (IO[bytes]): File-like object with PDF bytes.
-
-    - **Returns**:
-        - `str`: Extracted text content.
-    """
-    import fitz
-    raw = content.read() if hasattr(content, "read") else content
-    doc = fitz.open(stream=raw, filetype="pdf")
-    pages = []
-    for page in doc:
-        pages.append(page.get_text())
-    doc.close()
-    text = "\n\n".join(pages)
-    if len(text) > MAX_TEXT_CHARS:
-        text = text[:MAX_TEXT_CHARS] + "\n... [truncated]"
-    return text
 
 
 class ParseAgentState(TypedDict):
@@ -108,6 +60,9 @@ class ParseAgent(BaseAgent):
         self.model_name = config.model_name
         self.agent = self.init_agent()
 
+    _extract_pdf_text = staticmethod(extract_pdf_text)
+    _extract_bytes_text = staticmethod(extract_bytes_text)
+
     def init_agent(self):
         agent_builder = StateGraph(ParseAgentState)
         agent_builder.add_node("extract_text", self.extract_text)
@@ -123,9 +78,9 @@ class ParseAgent(BaseAgent):
               f"has_content={state.get('file_content') is not None}")
 
         if state.get("file_path"):
-            text = _extract_pdf_text(state["file_path"])
+            text = extract_pdf_text(state["file_path"])
         elif state.get("file_content"):
-            text = _extract_bytes_text(state["file_content"])
+            text = extract_bytes_text(state["file_content"])
         else:
             raise ValueError("Either file_path or file_content must be provided")
 

@@ -36,6 +36,60 @@ def test_writer_no_longer_defines_init_agent():
     )
 
 
+def test_writer_module_no_longer_exports_deprecated_aliases():
+    import src.agents.writer_agent as writer_module
+
+    deprecated_exports = {
+        "NodeContent",
+        "SectionContext",
+        "ResourceRequirement",
+        "SECTION_REQUIRED_RESOURCES",
+        "ClaimType",
+        "ClaimRelation",
+        "Claim",
+    }
+    assert deprecated_exports.isdisjoint(set(writer_module.__all__)), (
+        "writer_agent should not re-export deprecated compatibility aliases "
+        "after cleanup."
+    )
+    for name in deprecated_exports:
+        assert not hasattr(writer_module, name), (
+            f"writer_agent should not expose deprecated alias {name} after cleanup."
+        )
+
+
+def test_writer_section_models_no_longer_define_deprecated_aliases():
+    from src.agents.writer_agent import section_models
+
+    removed_symbols = {
+        "NodeContent",
+        "SectionContext",
+        "ResourceRequirement",
+        "SECTION_REQUIRED_RESOURCES",
+        "ClaimType",
+        "ClaimRelation",
+        "Claim",
+    }
+    for name in removed_symbols:
+        assert not hasattr(section_models, name), (
+            f"section_models should not define deprecated alias {name} after cleanup."
+        )
+    assert not hasattr(section_models.ArgumentStructure, "main_claims"), (
+        "ArgumentStructure should no longer carry the deprecated main_claims property."
+    )
+    assert not hasattr(section_models.SectionRequirement, "min_claims"), (
+        "SectionRequirement should no longer carry the deprecated min_claims property."
+    )
+
+
+def test_commander_no_longer_defines_compile_writer_prompt_alias():
+    from src.agents.commander_agent.commander_agent import CommanderAgent
+
+    assert not hasattr(CommanderAgent, "compile_writer_prompt"), (
+        "CommanderAgent should not keep the deprecated compile_writer_prompt alias."
+    )
+
+
 @pytest.mark.asyncio
 async def test_writer_run_preserves_basic_result_shape():
     from src.agents.writer_agent.writer_agent import WriterAgent

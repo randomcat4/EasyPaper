@@ -39,8 +39,8 @@ def create_typesetter_router(agent_instance):
 
         try:
             # Extract parameters from payload
-            latex_content = payload.payload.get("latex_content", "")
-            sections = payload.payload.get("sections")  # Multi-file mode
+            latex_content = payload.payload.get("latex_content")
+            sections = payload.payload.get("sections")
             section_order = payload.payload.get("section_order")
             section_titles = payload.payload.get("section_titles")
             template_path = payload.payload.get("template_path")
@@ -54,10 +54,10 @@ def create_typesetter_router(agent_instance):
             figure_paths = payload.payload.get("figure_paths", {})
             converted_tables = payload.payload.get("converted_tables", {})
 
-            if not latex_content and not sections:
+            if not sections and not latex_content:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Either latex_content or sections must be provided"
+                    detail="sections or latex_content must be provided"
                 )
 
             # Parse template_config if provided
@@ -88,7 +88,7 @@ def create_typesetter_router(agent_instance):
 
             # Extract compilation result
             compilation_data = agent_result.get("compilation_result")
-            
+
             if compilation_data:
                 if isinstance(compilation_data, CompilationResult):
                     result = compilation_data
@@ -101,7 +101,7 @@ def create_typesetter_router(agent_instance):
                 )
 
             latency = time.time() - start
-            logger.info("typesetter.compile.complete %s latency=%.3f success=%s", 
+            logger.info("typesetter.compile.complete %s latency=%.3f success=%s",
                        payload.request_id, latency, result.success)
 
             return TypesetterResult(
@@ -113,7 +113,7 @@ def create_typesetter_router(agent_instance):
 
         except Exception as e:
             latency = time.time() - start
-            logger.error("typesetter.compile.error %s latency=%.3f error=%s", 
+            logger.error("typesetter.compile.error %s latency=%.3f error=%s",
                         payload.request_id, latency, str(e))
             return TypesetterResult(
                 request_id=payload.request_id,

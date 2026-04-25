@@ -485,14 +485,14 @@ class ReviewOrchestrator:
                                 if paper_plan and paper_plan.sections:
                                     section_order = [s.section_type for s in paper_plan.sections]
 
-                                planned_structural_actions = self.host._plan_overflow_strategy(
+                                planned_structural_actions = self.host._overflow.plan_overflow_strategy(
                                     overflow_pages=overflow,
                                     generated_sections=generated_sections,
                                     paper_plan=paper_plan,
                                     figures=metadata.figures,
                                 )
                                 if planned_structural_actions:
-                                    self.host._execute_structural_actions(
+                                    self.host._overflow.execute_structural_actions(
                                         planned_structural_actions,
                                         generated_sections,
                                         section_order,

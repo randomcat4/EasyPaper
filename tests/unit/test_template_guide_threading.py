@@ -15,6 +15,8 @@ import pytest
 
 from src.agents.metadata_agent.metadata_agent import MetaDataAgent
 from src.agents.shared.template_analyzer import TemplateWriterGuide
+from src.agents.metadata_agent import section_generation
+from src.agents.metadata_agent import decomposed_runner
 
 
 class TestTemplateGuideSignatures:
@@ -132,7 +134,7 @@ class TestTemplateGuideCallerThreading:
 
 
 class TestTemplateGuidePromptInjection:
-    """Verify that sub-methods forward template_guide into compile_*_prompt calls."""
+    """Verify that prompt-building helpers forward template_guide correctly."""
 
     @staticmethod
     def _find_calls_in_method(
@@ -140,10 +142,9 @@ class TestTemplateGuidePromptInjection:
     ) -> list[list[str]]:
         tree = ast.parse(full_source)
         results = []
-        for cls_node in ast.walk(tree):
-            if not isinstance(cls_node, ast.ClassDef):
-                continue
-            for item in cls_node.body:
+
+        def _scan(items):
+            for item in items:
                 if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     continue
                 if item.name != method_name:
@@ -159,44 +160,54 @@ class TestTemplateGuidePromptInjection:
                         func_name = func.id
                     if func_name == callee_name:
                         results.append([kw.arg for kw in node.keywords if kw.arg])
+
+        _scan(tree.body)
+        for cls_node in ast.walk(tree):
+            if isinstance(cls_node, ast.ClassDef):
+                _scan(cls_node.body)
         return results
 
     @pytest.fixture()
-    def full_source(self) -> str:
+    def section_generation_source(self) -> str:
         import pathlib
-        return pathlib.Path(inspect.getfile(MetaDataAgent)).read_text()
+        return pathlib.Path(inspect.getfile(section_generation)).read_text()
 
-    def test_introduction_forwards_to_compile_introduction_prompt(self, full_source):
-        calls = self._find_calls_in_method(full_source, "_generate_introduction", "compile_introduction_prompt")
+    @pytest.fixture()
+    def decomposed_runner_source(self) -> str:
+        import pathlib
+        return pathlib.Path(inspect.getfile(decomposed_runner)).read_text()
+
+    def test_introduction_forwards_to_compile_introduction_prompt(self, section_generation_source):
+        calls = self._find_calls_in_method(section_generation_source, "generate_introduction_section", "compile_introduction_prompt")
         assert len(calls) >= 1
         assert any("template_guide" in kwargs for kwargs in calls), (
-            "_generate_introduction must pass template_guide to compile_introduction_prompt"
+            "generate_introduction_section must pass template_guide to compile_introduction_prompt"
         )
 
-    def test_body_section_forwards_to_compile_body_prompt(self, full_source):
-        calls = self._find_calls_in_method(full_source, "_generate_body_section", "compile_body_section_prompt")
+    def test_body_section_forwards_to_compile_body_prompt(self, section_generation_source):
+        calls = self._find_calls_in_method(section_generation_source, "generate_body_section", "compile_body_section_prompt")
         assert len(calls) >= 1
         assert any("template_guide" in kwargs for kwargs in calls), (
-            "_generate_body_section must pass template_guide to compile_body_section_prompt"
+            "generate_body_section must pass template_guide to compile_body_section_prompt"
         )
 
-    def test_decomposed_forwards_to_compile_paragraph_prompt(self, full_source):
-        calls_old = self._find_calls_in_method(full_source, "_generate_section_decomposed", "compile_paragraph_prompt")
-        calls_new = self._find_calls_in_method(full_source, "_generate_section_decomposed", "compile_core_prompt")
+    def test_decomposed_forwards_to_compile_paragraph_prompt(self, decomposed_runner_source):
+        calls_old = self._find_calls_in_method(decomposed_runner_source, "run_decomposed_section_generation", "compile_paragraph_prompt_fn")
+        calls_new = self._find_calls_in_method(decomposed_runner_source, "run_decomposed_section_generation", "compile_core_prompt_fn")
         assert len(calls_old) >= 1 or len(calls_new) >= 1, (
-            "_generate_section_decomposed must call compile_paragraph_prompt or compile_core_prompt"
+            "run_decomposed_section_generation must call compile_paragraph_prompt or compile_core_prompt"
         )
 
-    def test_body_section_forwards_template_guide_to_decomposed(self, full_source):
-        calls = self._find_calls_in_method(full_source, "_generate_body_section", "_generate_section_decomposed")
+    def test_body_section_forwards_template_guide_to_decomposed(self, section_generation_source):
+        calls = self._find_calls_in_method(section_generation_source, "generate_body_section", "generate_section_decomposed_fn")
         assert len(calls) >= 1
         assert any("template_guide" in kwargs for kwargs in calls), (
-            "_generate_body_section must pass template_guide to _generate_section_decomposed"
+            "generate_body_section must pass template_guide to generate_section_decomposed_fn"
         )
 
-    def test_synthesis_forwards_to_compile_synthesis_prompt(self, full_source):
-        calls = self._find_calls_in_method(full_source, "_generate_synthesis_section", "compile_synthesis_prompt")
+    def test_synthesis_forwards_to_compile_synthesis_prompt(self, section_generation_source):
+        calls = self._find_calls_in_method(section_generation_source, "generate_synthesis_section", "compile_synthesis_prompt")
         assert len(calls) >= 1
         assert any("template_guide" in kwargs for kwargs in calls), (
-            "_generate_synthesis_section must pass template_guide to compile_synthesis_prompt"
+            "generate_synthesis_section must pass template_guide to compile_synthesis_prompt"
         )

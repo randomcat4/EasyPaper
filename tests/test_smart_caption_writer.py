@@ -1091,14 +1091,14 @@ class TestDecomposedSubsectionHeaders:
     """_generate_section_decomposed must insert \\subsection{} headers."""
 
     def test_decomposed_inserts_subsection_headers(self):
-        """Source of _generate_section_decomposed must contain subsection
+        """Source of decomposed runner must contain subsection
         header insertion logic."""
         import inspect
-        from src.agents.metadata_agent.metadata_agent import MetaDataAgent
+        from src.agents.metadata_agent.decomposed_runner import run_decomposed_section_generation
 
-        source = inspect.getsource(MetaDataAgent._generate_section_decomposed)
+        source = inspect.getsource(run_decomposed_section_generation)
         assert "\\subsection{" in source or "subsection_title" in source, (
-            "_generate_section_decomposed must insert \\subsection{} headers "
+            "run_decomposed_section_generation must insert \\subsection{} headers "
             "before each subsection's paragraphs"
         )
 

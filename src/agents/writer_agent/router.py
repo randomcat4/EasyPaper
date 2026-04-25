@@ -63,7 +63,7 @@ def _save_result(
         SaveType.MD: ".md",
     }
     ext = ext_map.get(save_type, ".txt")
-    
+
     # Generate default filename if path not provided
     if not save_path:
         os.makedirs(DEFAULT_OUTPUT_DIR, exist_ok=True)
@@ -74,12 +74,12 @@ def _save_result(
         # Replace extension based on save_type
         base_path, _ = os.path.splitext(save_path)
         save_path = base_path + ext
-        
+
         # Ensure directory exists
         save_dir = os.path.dirname(save_path)
         if save_dir:
             os.makedirs(save_dir, exist_ok=True)
-    
+
     # Format content based on save type
     if save_type == SaveType.JSON:
         content = result.model_dump_json(indent=2)
@@ -101,14 +101,14 @@ def _save_result(
         content += "\n```\n"
     else:  # TXT
         content = result.latex_content
-    
+
     # Write to file
     with open(save_path, "w", encoding="utf-8") as f:
         f.write(content)
-    
+
     if logger:
         logger.info("writer.save_result path=%s type=%s", save_path, save_type.value)
-    
+
     return save_path
 
 
@@ -205,7 +205,7 @@ def create_writer_router(agent_instance):
             )
 
             latency = time.time() - start
-            logger.info("writer.generate.complete %s latency=%.3f words=%d iterations=%d", 
+            logger.info("writer.generate.complete %s latency=%.3f words=%d iterations=%d",
                        payload.request_id, latency, word_count, agent_result.get("iteration", 1))
 
             # Convert review history to ReviewResult models
@@ -233,7 +233,7 @@ def create_writer_router(agent_instance):
 
         except Exception as e:
             latency = time.time() - start
-            logger.error("writer.generate.error %s latency=%.3f error=%s", 
+            logger.error("writer.generate.error %s latency=%.3f error=%s",
                         payload.request_id, latency, str(e))
             return WriterResult(
                 request_id=payload.request_id,
@@ -270,7 +270,7 @@ def create_writer_router(agent_instance):
         """
         start = time.time()
         request_id = payload.request_id or "unknown"
-        logger.info("writer.write_section.request %s section=%s save=%s", 
+        logger.info("writer.write_section.request %s section=%s save=%s",
                    request_id, payload.section_type, save)
 
         try:
@@ -279,7 +279,7 @@ def create_writer_router(agent_instance):
                 validation = validate_section_payload(payload)
                 if not validation.is_valid:
                     error_msg = "; ".join(validation.errors)
-                    logger.warning("writer.write_section.validation_failed %s errors=%s", 
+                    logger.warning("writer.write_section.validation_failed %s errors=%s",
                                   request_id, error_msg)
                     return SectionWriteResult(
                         request_id=request_id,
@@ -287,7 +287,7 @@ def create_writer_router(agent_instance):
                         section_type=payload.section_type,
                         error=f"Validation failed: {error_msg}"
                     )
-                
+
                 # Log warnings but continue
                 if validation.warnings:
                     for warning in validation.warnings:
@@ -295,11 +295,11 @@ def create_writer_router(agent_instance):
 
             # Build system prompt from provided context
             system_prompt = _build_system_prompt_from_context(payload)
-            
+
             # Expand template syntax in user_prompt
             user_prompt = payload.user_prompt or f"Write the {payload.section_type} section."
             user_prompt = _expand_template_syntax(user_prompt, payload)
-            
+
             # Run the agent
             agent_result = await agent_instance.run(
                 system_prompt=system_prompt,
@@ -319,7 +319,7 @@ def create_writer_router(agent_instance):
             word_count = len(generated_content.split())
 
             latency = time.time() - start
-            logger.info("writer.write_section.complete %s latency=%.3f words=%d", 
+            logger.info("writer.write_section.complete %s latency=%.3f words=%d",
                        request_id, latency, word_count)
 
             # Build result
@@ -344,7 +344,7 @@ def create_writer_router(agent_instance):
 
         except Exception as e:
             latency = time.time() - start
-            logger.error("writer.write_section.error %s latency=%.3f error=%s", 
+            logger.error("writer.write_section.error %s latency=%.3f error=%s",
                         request_id, latency, str(e))
             return SectionWriteResult(
                 request_id=request_id,
@@ -365,7 +365,7 @@ def create_writer_router(agent_instance):
             - `section_type` (str): The section type (abstract, introduction, etc.)
 
         - **Returns**:
-            - `ResourceRequirement`: Requirements for this section type
+            - `SectionRequirement`: Requirements for this section type
         """
         requirements = get_section_requirements(section_type)
         return {
@@ -414,7 +414,7 @@ def _expand_template_syntax(text: str, payload: SectionWritePayload) -> str:
         - `str`: Expanded text
     """
     import re
-    
+
     # Build lookup dictionaries
     points_dict = {}
     def collect_points(points, prefix=""):
@@ -422,43 +422,43 @@ def _expand_template_syntax(text: str, payload: SectionWritePayload) -> str:
             points_dict[point.id] = point.statement
             collect_points(point.sub_points)
     collect_points(payload.argument.main_points)
-    
+
     refs_dict = {r.ref_id: r.title for r in payload.resources.references}
     figs_dict = {f.figure_id: f.title for f in payload.resources.figures}
     eqs_dict = {e.equation_id: e.title for e in payload.resources.equations}
     tables_dict = {t.table_id: t.title for t in payload.resources.tables}
-    
+
     # Expand {{point:id}} -> "Point statement"
     def replace_point(match):
         point_id = match.group(1)
         return points_dict.get(point_id, f"[POINT:{point_id}]")
     text = re.sub(r'\{\{point:([^}]+)\}\}', replace_point, text)
-    
+
     # Expand {{ref:id}} -> \cite{id} (or just mention)
     def replace_ref(match):
         ref_id = match.group(1)
         title = refs_dict.get(ref_id, "")
         return f"\\cite{{{ref_id}}}" if ref_id in refs_dict else f"[REF:{ref_id}]"
     text = re.sub(r'\{\{ref:([^}]+)\}\}', replace_ref, text)
-    
+
     # Expand {{fig:id}} -> Figure~\ref{id}
     def replace_fig(match):
         fig_id = match.group(1)
         return f"Figure~\\ref{{{fig_id}}}" if fig_id in figs_dict else f"[FIG:{fig_id}]"
     text = re.sub(r'\{\{fig:([^}]+)\}\}', replace_fig, text)
-    
+
     # Expand {{eq:id}} -> Equation~\ref{id}
     def replace_eq(match):
         eq_id = match.group(1)
         return f"Equation~\\ref{{{eq_id}}}" if eq_id in eqs_dict else f"[EQ:{eq_id}]"
     text = re.sub(r'\{\{eq:([^}]+)\}\}', replace_eq, text)
-    
+
     # Expand {{table:id}} -> Table~\ref{id}
     def replace_table(match):
         table_id = match.group(1)
         return f"Table~\\ref{{{table_id}}}" if table_id in tables_dict else f"[TABLE:{table_id}]"
     text = re.sub(r'\{\{table:([^}]+)\}\}', replace_table, text)
-    
+
     return text
 
 
@@ -478,27 +478,27 @@ def _format_material_with_links(mat, resources, citation_format: str = "cite") -
     """
     parts = []
     mat_str = f"[{mat.material_type.upper()}] {mat.title or mat.id}"
-    
+
     # Add linked references
     if mat.linked_refs:
         refs_str = ", ".join(f"\\{citation_format}{{{r}}}" for r in mat.linked_refs)
         mat_str += f" (Cite: {refs_str})"
-    
+
     # Add linked figures
     if mat.linked_figures:
         figs_str = ", ".join(f"Figure~\\ref{{{f}}}" for f in mat.linked_figures)
         mat_str += f" (See: {figs_str})"
-    
+
     # Add linked tables
     if mat.linked_tables:
         tbls_str = ", ".join(f"Table~\\ref{{{t}}}" for t in mat.linked_tables)
         mat_str += f" (See: {tbls_str})"
-    
+
     # Add linked equations
     if mat.linked_equations:
         eqs_str = ", ".join(f"Eq.~\\ref{{{e}}}" for e in mat.linked_equations)
         mat_str += f" (See: {eqs_str})"
-    
+
     return mat_str
 
 
@@ -519,7 +519,7 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
         - `str`: Formatted system prompt
     """
     from .section_models import Point, Material
-    
+
     # Section-specific base prompts
     section_prompts = {
         "abstract": "You are writing the Abstract section of a research paper. Keep it concise (150-250 words), summarizing problem, methods, results, and conclusions.",
@@ -533,35 +533,35 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
         "discussion": "You are writing the Discussion section. Interpret results, discuss implications, address limitations, suggest future work.",
         "conclusion": "You are writing the Conclusion section. Summarize contributions, restate key findings, discuss broader impact.",
     }
-    
+
     citation_format = payload.constraints.citation_format
     base_prompt = section_prompts.get(payload.section_type, section_prompts.get("introduction", ""))
-    
+
     # Build argument structure representation
     argument_parts = []
     argument = payload.argument
     resources = payload.resources
-    
+
     # Thesis statement
     if argument.thesis:
         argument_parts.append(f"=== THESIS ===\n{argument.thesis}")
-    
+
     # Format a point recursively
     def format_point(point: Point, level: int = 0) -> str:
         indent = "  " * level
         parts = []
-        
+
         # Point statement
         point_label = point.point_type.upper()
         point_header = f"{indent}[{point_label} POINT: {point.id}] {point.statement}"
-        
+
         # Add linked refs at point level
         if point.linked_refs:
             refs_str = ", ".join(f"\\{citation_format}{{{r}}}" for r in point.linked_refs)
             point_header += f" (Cite: {refs_str})"
-        
+
         parts.append(point_header)
-        
+
         # Supporting materials
         if point.supporting_materials:
             parts.append(f"{indent}  Supporting Materials:")
@@ -570,7 +570,7 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
                 parts.append(f"{indent}    - {mat_str}")
                 if mat.content:
                     parts.append(f"{indent}      Content: {mat.content[:400]}")
-        
+
         # Counter materials
         if point.counter_materials:
             parts.append(f"{indent}  Counter/Challenge Materials:")
@@ -579,22 +579,22 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
                 parts.append(f"{indent}    - {mat_str}")
                 if mat.content:
                     parts.append(f"{indent}      Content: {mat.content[:300]}")
-        
+
         # Sub-points
         for sub_point in point.sub_points:
             relation = sub_point.relation_to_parent or "supports"
             parts.append(f"{indent}  [{relation.upper()}]:")
             parts.append(format_point(sub_point, level + 1))
-        
+
         return "\n".join(parts)
-    
+
     # Main points
     if argument.main_points:
         argument_parts.append("\n=== ARGUMENT STRUCTURE ===")
         for i, point in enumerate(argument.main_points, 1):
             argument_parts.append(f"\n--- Point {i} ---")
             argument_parts.append(format_point(point))
-    
+
     # Background context
     if argument.background_context:
         argument_parts.append("\n=== BACKGROUND CONTEXT ===")
@@ -603,12 +603,12 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
             argument_parts.append(mat_str)
             if mat.content:
                 argument_parts.append(f"  Content: {mat.content[:400]}")
-    
+
     argument_summary = "\n".join(argument_parts)
-    
+
     # Build resources section
     resource_parts = []
-    
+
     # Figures
     if resources.figures:
         resource_parts.append("\n=== AVAILABLE FIGURES ===")
@@ -617,7 +617,7 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
             if fig.caption:
                 fig_str += f"\n    Caption: {fig.caption[:200]}"
             resource_parts.append(fig_str)
-    
+
     # Tables
     if resources.tables:
         resource_parts.append("\n=== AVAILABLE TABLES ===")
@@ -626,7 +626,7 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
             if tbl.caption:
                 tbl_str += f"\n    Caption: {tbl.caption[:200]}"
             resource_parts.append(tbl_str)
-    
+
     # Equations
     if resources.equations:
         resource_parts.append("\n=== AVAILABLE EQUATIONS ===")
@@ -635,7 +635,7 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
             if eq.latex:
                 eq_str += f"\n    LaTeX: {eq.latex[:100]}"
             resource_parts.append(eq_str)
-    
+
     # References - with explicit list of allowed citation keys
     allowed_citation_keys = []
     if resources.references:
@@ -648,9 +648,9 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
             if ref.year:
                 ref_str += f" ({ref.year})"
             resource_parts.append(ref_str)
-    
+
     resources_summary = "\n".join(resource_parts)
-    
+
     # Build constraints
     constraints = [
         "Generate only LaTeX body content, no document preamble",
@@ -661,7 +661,7 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
         "Follow the argument structure provided - address each point systematically",
         "When a material or point has linked resources, use those citations/references",
     ]
-    
+
     # Add explicit citation constraint with allowed keys
     if allowed_citation_keys:
         constraints.append(
@@ -669,15 +669,15 @@ def _build_system_prompt_from_context(payload: SectionWritePayload) -> str:
             "DO NOT use any other citation keys. DO NOT use placeholders like \\cite{{need_citation}}. "
             "If you need to cite work not in this list, simply omit the \\cite command entirely."
         )
-    
+
     if payload.constraints.word_count_limit:
         constraints.append(f"Target word count: approximately {payload.constraints.word_count_limit} words")
-    
+
     if payload.constraints.style_guide:
         constraints.append(f"Follow {payload.constraints.style_guide} style guidelines")
-    
+
     constraints.extend(payload.constraints.additional_instructions)
-    
+
     # Compile full prompt
     system_prompt = f"""{base_prompt}
 
@@ -687,7 +687,7 @@ IMPORTANT CONSTRAINTS:
 {argument_summary}
 {resources_summary}
 """
-    
+
     return system_prompt
 
 
@@ -717,7 +717,7 @@ def _load_section_payload(
         - `SectionWritePayload`: Loaded and merged payload
     """
     payload = None
-    
+
     if item.payload:
         # Use inline payload
         payload = item.payload
@@ -726,41 +726,41 @@ def _load_section_payload(
         file_path = item.payload_file
         if base_path and not os.path.isabs(file_path):
             file_path = os.path.join(base_path, file_path)
-        
+
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"Payload file not found: {file_path}")
-        
+
         with open(file_path, 'r', encoding='utf-8') as f:
             data = json.load(f)
-        
+
         payload = SectionWritePayload(**data)
         if logger:
             logger.info("paper_assembly.load_payload file=%s", file_path)
     else:
         raise ValueError(f"Section '{item.section_type}' has neither payload nor payload_file")
-    
+
     # Merge shared resources if provided
     if shared_resources and payload:
         existing_refs = {r.ref_id for r in payload.resources.references}
         for ref in shared_resources.references:
             if ref.ref_id not in existing_refs:
                 payload.resources.references.append(ref)
-        
+
         existing_figs = {f.figure_id for f in payload.resources.figures}
         for fig in shared_resources.figures:
             if fig.figure_id not in existing_figs:
                 payload.resources.figures.append(fig)
-        
+
         existing_tables = {t.table_id for t in payload.resources.tables}
         for table in shared_resources.tables:
             if table.table_id not in existing_tables:
                 payload.resources.tables.append(table)
-        
+
         existing_eqs = {e.equation_id for e in payload.resources.equations}
         for eq in shared_resources.equations:
             if eq.equation_id not in existing_eqs:
                 payload.resources.equations.append(eq)
-    
+
     return payload
 
 
@@ -782,18 +782,18 @@ def _assemble_latex_document(
         - `str`: Complete LaTeX document body
     """
     parts = []
-    
+
     # Add title (optional, template may handle this)
     parts.append(f"% Paper: {paper_title}")
     parts.append(f"% Generated: {datetime.now().isoformat()}")
     parts.append("")
-    
+
     for section in sections:
         if section.status == 'ok' and section.latex_content:
             parts.append(f"% === Section: {section.section_type} ===")
             parts.append(section.latex_content)
             parts.append("")
-    
+
     return "\n".join(parts)
 
 
@@ -806,13 +806,13 @@ async def _generate_section_internal(
     Internal function to generate a single section
     """
     section_type = payload.section_type
-    
+
     try:
         # Build prompts
         system_prompt = _build_system_prompt_from_context(payload)
         user_prompt = payload.user_prompt or f"Write the {section_type} section."
         user_prompt = _expand_template_syntax(user_prompt, payload)
-        
+
         # Run agent
         agent_result = await agent_instance.run(
             system_prompt=system_prompt,
@@ -821,17 +821,17 @@ async def _generate_section_internal(
             citation_format=payload.constraints.citation_format,
             constraints=payload.constraints.additional_instructions,
         )
-        
+
         generated_content = agent_result.get("generated_content", "")
         word_count = len(generated_content.split())
-        
+
         return SectionGenerationStatus(
             section_type=section_type,
             status="ok",
             word_count=word_count,
             latex_content=generated_content,
         )
-    
+
     except Exception as e:
         logger.error("paper_assembly.section_error section=%s error=%s", section_type, str(e))
         return SectionGenerationStatus(
@@ -845,7 +845,7 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
     """
     Add paper assembly endpoint to router
     """
-    
+
     @router.post("/agent/writer/assemble-paper", response_model=PaperAssemblyResult, status_code=status.HTTP_200_OK)
     async def assemble_paper(config: PaperChainConfig):
         """
@@ -863,19 +863,19 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
             - `PaperAssemblyResult`: Assembly result with content and paths
         """
         start = time.time()
-        logger.info("paper_assembly.start title=%s sections=%d", 
+        logger.info("paper_assembly.start title=%s sections=%d",
                    config.paper_title, len(config.sections))
-        
+
         sections_status: List[SectionGenerationStatus] = []
         errors: List[str] = []
         all_references: List[Dict[str, Any]] = []  # Collect references from all sections
-        
+
         # Ensure output directory exists
         output_dir = config.output_dir
         if config.base_path and not os.path.isabs(output_dir):
             output_dir = os.path.join(config.base_path, output_dir)
         os.makedirs(output_dir, exist_ok=True)
-        
+
         # Generate each section
         for item in config.sections:
             if not item.enabled:
@@ -884,7 +884,7 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
                     status="skipped",
                 ))
                 continue
-            
+
             try:
                 # Load payload
                 payload = _load_section_payload(
@@ -893,14 +893,14 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
                     shared_resources=config.shared_resources,
                     logger=logger,
                 )
-                
+
                 # Collect references from this section's resources
                 if payload.resources and payload.resources.references:
                     for ref in payload.resources.references:
                         # Convert to dict if it's a Pydantic model
                         ref_dict = ref.model_dump() if hasattr(ref, 'model_dump') else ref
                         all_references.append(ref_dict)
-                
+
                 # Generate section
                 logger.info("paper_assembly.generating section=%s", item.section_type)
                 section_result = await _generate_section_internal(
@@ -909,10 +909,10 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
                     logger,
                 )
                 sections_status.append(section_result)
-                
+
                 if section_result.status == "error":
                     errors.append(f"{item.section_type}: {section_result.error}")
-                
+
             except Exception as e:
                 error_msg = f"{item.section_type}: {str(e)}"
                 errors.append(error_msg)
@@ -921,9 +921,9 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
                     status="error",
                     error=str(e),
                 ))
-                logger.error("paper_assembly.section_failed section=%s error=%s", 
+                logger.error("paper_assembly.section_failed section=%s error=%s",
                            item.section_type, str(e))
-        
+
         # Deduplicate references by ref_id
         seen_refs = set()
         unique_references = []
@@ -932,48 +932,67 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
             if ref_id and ref_id not in seen_refs:
                 seen_refs.add(ref_id)
                 unique_references.append(ref)
-        
-        logger.info("paper_assembly.collected_references count=%d unique=%d", 
+
+        logger.info("paper_assembly.collected_references count=%d unique=%d",
                    len(all_references), len(unique_references))
-        
-        # Assemble LaTeX content
+
+        # Assemble LaTeX content for saved source output
         latex_content = _assemble_latex_document(sections_status, config.paper_title)
         total_word_count = sum(s.word_count for s in sections_status)
-        
+
+        compiled_sections = {
+            section.section_type: section.latex_content
+            for section in sections_status
+            if section.status == "ok" and section.latex_content
+        }
+        compiled_section_order = [
+            item.section_type
+            for item in config.sections
+            if item.enabled and item.section_type in compiled_sections
+        ]
+        compiled_section_titles = {
+            item.section_type: (
+                (item.payload.section_title if item.payload and item.payload.section_title else None)
+                or item.section_type.replace("_", " ").title()
+            )
+            for item in config.sections
+            if item.enabled and item.section_type in compiled_sections
+        }
+
         # Save LaTeX file
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         latex_filename = f"{config.paper_title.replace(' ', '_')}_{timestamp}.tex"
         latex_path = os.path.join(output_dir, latex_filename)
-        
+
         with open(latex_path, 'w', encoding='utf-8') as f:
             f.write(latex_content)
         logger.info("paper_assembly.saved_latex path=%s", latex_path)
-        
+
         # Compile to PDF if requested
         pdf_path = None
         if config.compile_pdf:
             try:
                 # Import httpx client
                 import httpx
-                
+
                 # Resolve template_path if relative
                 template_path = config.template_path
                 if template_path and config.base_path and not os.path.isabs(template_path):
                     template_path = os.path.join(config.base_path, template_path)
-                
+
                 # Resolve figures_source_dir if relative
                 figures_source_dir = config.figures_source_dir
-                logger.info("paper_assembly.figures_source_dir raw=%s base_path=%s", 
+                logger.info("paper_assembly.figures_source_dir raw=%s base_path=%s",
                            figures_source_dir, config.base_path)
                 if figures_source_dir and config.base_path and not os.path.isabs(figures_source_dir):
                     figures_source_dir = os.path.join(config.base_path, figures_source_dir)
-                    logger.info("paper_assembly.figures_source_dir resolved=%s exists=%s", 
+                    logger.info("paper_assembly.figures_source_dir resolved=%s exists=%s",
                                figures_source_dir, os.path.isdir(figures_source_dir) if figures_source_dir else False)
-                
+
                 # Build template_config for Typesetter
                 # Step 1: If template_path provided, parse the zip to get base config
                 typesetter_template_config = {}
-                
+
                 if template_path and os.path.exists(template_path):
                     logger.info("paper_assembly.parsing_template path=%s", template_path)
                     try:
@@ -989,7 +1008,7 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
                                 },
                                 timeout=120.0
                             )
-                            
+
                             if parse_response.status_code == 200:
                                 parse_result = parse_response.json()
                                 if parse_result.get("status") == "ok" and parse_result.get("result"):
@@ -1007,27 +1026,27 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
                                         "has_abstract": parsed_info.get("has_abstract", True),
                                         "has_acknowledgment": parsed_info.get("has_acknowledgment", False),
                                     }
-                                    logger.info("paper_assembly.template_parsed doc_class=%s", 
+                                    logger.info("paper_assembly.template_parsed doc_class=%s",
                                                typesetter_template_config.get("document_class"))
                                 else:
-                                    logger.warning("paper_assembly.template_parse_failed error=%s", 
+                                    logger.warning("paper_assembly.template_parse_failed error=%s",
                                                   parse_result.get("error"))
                             else:
-                                logger.warning("paper_assembly.template_parse_http_error status=%d", 
+                                logger.warning("paper_assembly.template_parse_http_error status=%d",
                                               parse_response.status_code)
                     except Exception as parse_error:
                         logger.warning("paper_assembly.template_parse_exception error=%s", str(parse_error))
-                
+
                 # Step 2: Apply user's template_config as override
                 if config.template_config:
                     for key, value in config.template_config.items():
                         if value is not None:  # Only override if value is provided
                             typesetter_template_config[key] = value
-                
+
                 # Step 3: Ensure paper_title is set
                 if "paper_title" not in typesetter_template_config or not typesetter_template_config["paper_title"]:
                     typesetter_template_config["paper_title"] = config.paper_title
-                
+
                 # Call Typesetter to compile
                 async with httpx.AsyncClient() as client:
                     response = await client.post(
@@ -1036,7 +1055,9 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
                             "request_id": f"assembly_{timestamp}",
                             "user_id": "paper_assembly",
                             "payload": {
-                                "latex_content": latex_content,
+                                "sections": compiled_sections,
+                                "section_order": compiled_section_order,
+                                "section_titles": compiled_section_titles,
                                 "template_path": template_path,
                                 "template_config": typesetter_template_config,
                                 "output_dir": output_dir,
@@ -1047,7 +1068,7 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
                         },
                         timeout=300.0
                     )
-                    
+
                     if response.status_code == 200:
                         result = response.json()
                         if result.get("status") == "ok":
@@ -1057,26 +1078,26 @@ def create_paper_assembly_endpoint(router: APIRouter, agent_instance, logger: lo
                             errors.append(f"PDF compilation: {result.get('error')}")
                     else:
                         errors.append(f"PDF compilation failed: {response.status_code}")
-                        
+
             except Exception as e:
                 errors.append(f"PDF compilation error: {str(e)}")
                 logger.error("paper_assembly.pdf_error error=%s", str(e))
-        
+
         # Determine overall status
         successful_sections = sum(1 for s in sections_status if s.status == "ok")
         total_enabled = sum(1 for s in sections_status if s.status != "skipped")
-        
+
         if successful_sections == total_enabled:
             overall_status = "ok"
         elif successful_sections > 0:
             overall_status = "partial"
         else:
             overall_status = "error"
-        
+
         latency = time.time() - start
-        logger.info("paper_assembly.complete status=%s sections=%d/%d latency=%.3f", 
+        logger.info("paper_assembly.complete status=%s sections=%d/%d latency=%.3f",
                    overall_status, successful_sections, total_enabled, latency)
-        
+
         return PaperAssemblyResult(
             status=overall_status,
             paper_title=config.paper_title,

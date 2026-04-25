@@ -15,6 +15,7 @@ import re
 import textwrap
 
 import pytest
+from src.agents.metadata_agent import section_generation
 
 
 # =========================================================================
@@ -43,44 +44,41 @@ class TestPhase1DecomposedExemplarGuidance:
         )
 
     def test_caller_passes_exemplar_guidance_to_decomposed(self):
-        """_generate_body_section must pass exemplar_guidance when calling
-        _generate_section_decomposed (the root cause of the original bug)."""
-        from src.agents.metadata_agent import metadata_agent as mod
-
-        source = inspect.getsource(mod.MetaDataAgent._generate_body_section)
+        """generate_body_section must pass exemplar_guidance when calling
+        generate_section_decomposed_fn."""
+        source = inspect.getsource(section_generation.generate_body_section)
         tree = ast.parse(textwrap.dedent(source))
 
         found_call = False
         passes_exemplar = False
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
-                attr = getattr(node.func, "attr", "")
-                if attr == "_generate_section_decomposed":
+                func = node.func
+                func_name = getattr(func, "attr", "")
+                if not func_name and isinstance(func, ast.Name):
+                    func_name = func.id
+                if func_name == "generate_section_decomposed_fn":
                     found_call = True
                     for kw in node.keywords:
                         if kw.arg == "exemplar_guidance":
                             passes_exemplar = True
 
         assert found_call, (
-            "_generate_body_section does not call _generate_section_decomposed"
+            "generate_body_section does not call generate_section_decomposed_fn"
         )
         assert passes_exemplar, (
-            "_generate_body_section calls _generate_section_decomposed "
+            "generate_body_section calls generate_section_decomposed_fn "
             "WITHOUT exemplar_guidance — this causes NameError at runtime"
         )
 
-    def test_decomposed_uses_exemplar_guidance_in_prompt(self):
-        """_generate_section_decomposed must reference exemplar_guidance
-        in compile_core_prompt (3-stage pipeline) to inject exemplar patterns."""
-        from src.agents.metadata_agent import metadata_agent as mod
-
-        source = inspect.getsource(mod.MetaDataAgent._generate_section_decomposed)
+    def test_prompt_compilation_uses_exemplar_guidance(self):
+        """Section prompt compilation must include exemplar_guidance."""
+        source = inspect.getsource(section_generation.generate_body_section)
         assert "exemplar_guidance" in source, (
-            "exemplar_guidance not used inside _generate_section_decomposed body"
+            "exemplar_guidance not used inside generate_body_section"
         )
-        assert "compile_core_prompt" in source or "compile_paragraph_prompt" in source, (
-            "Neither compile_core_prompt nor compile_paragraph_prompt called "
-            "in _generate_section_decomposed"
+        assert "compile_body_section_prompt" in source, (
+            "compile_body_section_prompt not called in generate_body_section"
         )
 
 

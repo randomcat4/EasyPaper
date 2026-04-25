@@ -1,0 +1,121 @@
+"""
+Paper assembly and discovered-reference merge helpers for MetaDataAgent.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Set
+
+from ..shared.reference_pool import ReferencePool
+
+
+def assemble_paper(
+    *,
+    title: str,
+    sections: Dict[str, str],
+    references: List[Dict[str, Any]],
+    valid_citation_keys: Set[str],
+    escape_latex_fn,
+    fix_latex_references_fn,
+    validate_and_fix_citations_fn,
+) -> str:
+    latex = r"""\documentclass[11pt]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{natbib}
+
+\title{""" + escape_latex_fn(title) + r"""}
+\author{Author Names}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+"""
+
+    if "abstract" in sections:
+        abstract_text = sections["abstract"].strip()
+        abstract_text = re.sub(r'\\title\{[^}]*\}\s*', '', abstract_text)
+        abstract_text = re.sub(r'\\maketitle\s*', '', abstract_text)
+        abstract_text = re.sub(r'\\begin\{abstract\}\s*', '', abstract_text)
+        abstract_text = re.sub(r'\s*\\end\{abstract\}', '', abstract_text)
+        abstract_text = abstract_text.strip()
+        latex += r"\begin{abstract}" + "\n"
+        latex += abstract_text + "\n"
+        latex += r"\end{abstract}" + "\n\n"
+
+    _default_order = ["introduction", "related_work", "method", "experiment", "result", "discussion", "conclusion"]
+    _default_titles = {
+        "introduction": "Introduction",
+        "related_work": "Related Work",
+        "method": "Methodology",
+        "experiment": "Experiments",
+        "result": "Results",
+        "discussion": "Discussion",
+        "conclusion": "Conclusion",
+    }
+    section_order = [s for s in _default_order if s in sections]
+    for s in sections:
+        if s != "abstract" and s not in section_order:
+            section_order.append(s)
+
+    for section_type in section_order:
+        if section_type in sections and sections[section_type]:
+            sec_title = _default_titles.get(section_type, section_type.replace("_", " ").title())
+            latex += f"\\section{{{sec_title}}}\n"
+            content = re.sub(r'\\section\*?\s*\{[^}]*\}\s*(?:\\label\{[^}]*\}\s*)?', '', sections[section_type])
+            content = fix_latex_references_fn(content)
+            content, invalid, _ = validate_and_fix_citations_fn(
+                content, valid_citation_keys, remove_invalid=True
+            )
+            if invalid:
+                print(f"[Assemble] Removed {len(invalid)} invalid citations from {section_type}: {invalid[:5]}")
+            latex += content + "\n\n"
+
+    latex += r"""
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
+"""
+    return latex
+
+
+def validate_and_merge_new_references(
+    *,
+    content: str,
+    msg_history: List[Dict[str, Any]],
+    ref_pool: ReferencePool,
+) -> str:
+    search_results = ReferencePool.extract_search_results_from_history(msg_history)
+    if search_results:
+        print(f"[ValidateRefs] Found {len(search_results)} papers from search results")
+
+    cited_keys = ReferencePool.extract_cite_keys(content)
+    if not cited_keys:
+        return content
+
+    print(f"[ValidateRefs] Content cites {len(cited_keys)} keys: {cited_keys}")
+    hallucinated_keys = []
+    for key in cited_keys:
+        if ref_pool.has_key(key):
+            continue
+        if key in search_results:
+            added = ref_pool.add_discovered(key, search_results[key], source="search")
+            if added:
+                print(f"[ValidateRefs] Added discovered ref: {key}")
+            else:
+                print(f"[ValidateRefs] Duplicate discovered ref (skipped): {key}")
+        else:
+            hallucinated_keys.append(key)
+            print(f"[ValidateRefs] Hallucinated key removed: {key}")
+
+    for key in hallucinated_keys:
+        content = ReferencePool.remove_citation(content, key)
+
+    if hallucinated_keys:
+        print(f"[ValidateRefs] Removed {len(hallucinated_keys)} hallucinated citations")
+    return content

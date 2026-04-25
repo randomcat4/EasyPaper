@@ -763,11 +763,14 @@ class TestMetaDataAgentWiring:
         assert MetaDataAgent is not None
         assert ReviewOrchestrator is not None
 
-    def test_metadata_agent_has_dag_aware_methods(self):
+    def test_metadata_agent_and_exporter_wiring(self):
         from src.agents.metadata_agent.metadata_agent import MetaDataAgent
+        from src.agents.metadata_agent.artifact_exporter import ArtifactExporter
+
         assert hasattr(MetaDataAgent, 'generate_paper')
-        assert hasattr(MetaDataAgent, '_save_artifact')
-        assert hasattr(MetaDataAgent, '_save_compilation_output')
+        assert ArtifactExporter is not None
+        assert hasattr(ArtifactExporter, 'save_artifact')
+        assert hasattr(ArtifactExporter, 'save_compilation_output')
 
     def test_orchestrator_import(self):
         from src.agents.metadata_agent.orchestrator import ReviewOrchestrator

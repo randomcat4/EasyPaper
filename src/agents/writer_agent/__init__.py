@@ -34,14 +34,6 @@ from .section_models import (
     PaperChainConfig,
     PaperAssemblyResult,
     SectionGenerationStatus,
-    # Backward compatibility (deprecated)
-    NodeContent,
-    SectionContext,
-    ResourceRequirement,
-    SECTION_REQUIRED_RESOURCES,
-    ClaimType,       # Deprecated: use PointType
-    ClaimRelation,   # Deprecated: use PointRelation
-    Claim,           # Deprecated: use Point
 )
 
 __all__ = [
@@ -80,12 +72,4 @@ __all__ = [
     "PaperChainConfig",
     "PaperAssemblyResult",
     "SectionGenerationStatus",
-    # Backward compatibility (deprecated)
-    "NodeContent",
-    "SectionContext",
-    "ResourceRequirement",
-    "SECTION_REQUIRED_RESOURCES",
-    "ClaimType",       # Deprecated: use PointType
-    "ClaimRelation",   # Deprecated: use PointRelation
-    "Claim",           # Deprecated: use Point
 ]

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
 from src.agents.metadata_agent.metadata_agent import MetaDataAgent
+from src.agents.metadata_agent import decomposed_runner
 from src.agents.planner_agent.models import FigureUsagePlan, ParagraphPlan
 from src.agents.shared.session_memory import SessionMemory
 
@@ -23,23 +24,17 @@ class TestDecomposedPathUnification:
     """Decomposed path must handle paragraphs without claim_id (no DAG)."""
 
     def test_decomposed_uses_all_paragraphs(self):
-        """_generate_section_decomposed must iterate _all_paragraphs() to
+        """Decomposed runner must iterate _all_paragraphs() to
         include paragraphs nested inside subsections."""
-        import textwrap
-        from src.agents.metadata_agent import metadata_agent as mod
-
-        source = inspect.getsource(mod.MetaDataAgent._generate_section_decomposed)
+        source = inspect.getsource(decomposed_runner.run_decomposed_section_generation)
         assert "_all_paragraphs()" in source, (
-            "_generate_section_decomposed must use section_plan._all_paragraphs() "
+            "run_decomposed_section_generation must use section_plan._all_paragraphs() "
             "instead of section_plan.paragraphs to include subsection paragraphs"
         )
 
     def test_decomposed_skips_verifier_for_no_claim(self):
         """When claim_id is empty, ClaimVerifier.verify should NOT be called."""
-        import textwrap
-        from src.agents.metadata_agent import metadata_agent as mod
-
-        source = inspect.getsource(mod.MetaDataAgent._generate_section_decomposed)
+        source = inspect.getsource(decomposed_runner.run_decomposed_section_generation)
         # The method should have conditional logic around claim_id for verification
         assert "claim_id" in source, "decomposed must reference claim_id"
 
@@ -112,9 +107,7 @@ class TestGenerateParagraphSignature:
         'valid_citation_keys' when calling generate_paragraph or
         generate_from_template."""
         import ast, textwrap
-        from src.agents.metadata_agent import metadata_agent as mod
-
-        source = inspect.getsource(mod.MetaDataAgent._generate_section_decomposed)
+        source = inspect.getsource(decomposed_runner.run_decomposed_section_generation)
         tree = ast.parse(textwrap.dedent(source))
 
         writer_methods = {"generate_paragraph", "generate_from_template"}

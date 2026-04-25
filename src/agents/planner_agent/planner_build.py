@@ -1,0 +1,181 @@
+"""
+Plan construction and VLM-analysis helpers for PlannerAgent.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from .models import (
+    DEFAULT_EMPIRICAL_SECTIONS,
+    NarrativeStyle,
+    PaperPlan,
+    PaperType,
+    SectionPlan,
+    WORDS_PER_SENTENCE,
+    estimate_target_paragraphs,
+)
+from .planner_utils import normalize_code_focus, normalize_section_type_name
+
+
+async def analyze_figures(vlm_service, logger, figures: List[Any]) -> Dict[str, Any]:
+    results = {}
+    if not vlm_service:
+        return results
+    for fig in figures:
+        file_path = getattr(fig, "file_path", "") or ""
+        if not file_path:
+            continue
+        try:
+            analysis = await vlm_service.analyze_figure(file_path)
+            results[fig.id] = analysis
+            logger.info("planner.vlm_figure id=%s role=%s", fig.id, analysis.semantic_role)
+        except Exception as e:
+            logger.warning("planner.vlm_figure_error id=%s: %s", fig.id, e)
+    return results
+
+
+async def analyze_tables(vlm_service, logger, tables: List[Any]) -> Dict[str, Any]:
+    results = {}
+    if not vlm_service:
+        return results
+    for tbl in tables:
+        file_path = getattr(tbl, "file_path", "") or ""
+        if not file_path:
+            continue
+        try:
+            analysis = await vlm_service.analyze_table_image(file_path)
+            results[tbl.id] = analysis
+            logger.info("planner.vlm_table id=%s role=%s", tbl.id, analysis.semantic_role)
+        except Exception as e:
+            logger.warning("planner.vlm_table_error id=%s: %s", tbl.id, e)
+    return results
+
+
+async def build_paper_plan(
+    *,
+    plan_data: Dict[str, Any],
+    request,
+    total_words: int,
+    figure_analyses: Optional[Dict[str, Any]] = None,
+    table_analyses: Optional[Dict[str, Any]] = None,
+    parse_paragraph_plans_fn,
+    generate_default_paragraphs_fn,
+    build_figure_placements_fn,
+    build_table_placements_fn,
+    get_section_title_fn,
+    get_default_sources_fn,
+    get_dependencies_fn,
+    normalize_string_list_fn,
+    coerce_bool_fn,
+    expand_paragraph_plan_fn,
+    assign_figure_table_definitions_fn,
+    logger=None,
+) -> PaperPlan:
+    paper_type_str = plan_data.get("paper_type", "empirical").lower()
+    try:
+        paper_type = PaperType(paper_type_str)
+    except ValueError:
+        paper_type = PaperType.EMPIRICAL
+
+    style_str = plan_data.get("narrative_style", "technical").lower()
+    try:
+        narrative_style = NarrativeStyle(style_str)
+    except ValueError:
+        narrative_style = NarrativeStyle.TECHNICAL
+
+    llm_sections = plan_data.get("sections", [])
+    section_map: Dict[str, Dict[str, Any]] = {}
+    llm_section_order: List[str] = []
+    for s in llm_sections:
+        st = normalize_section_type_name(str(s.get("section_type", "")))
+        if st and st not in section_map:
+            if st != s.get("section_type"):
+                s = dict(s)
+                s["section_type"] = st
+            section_map[st] = s
+            llm_section_order.append(st)
+
+    if len(llm_section_order) >= 3 and "abstract" not in llm_section_order:
+        llm_section_order.insert(0, "abstract")
+
+    use_llm_structure = len(llm_section_order) >= 3
+    section_type_order = llm_section_order if use_llm_structure else list(DEFAULT_EMPIRICAL_SECTIONS)
+    target_paragraphs = estimate_target_paragraphs(total_words)
+
+    sections: List[SectionPlan] = []
+    for order, section_type in enumerate(section_type_order):
+        llm_section = section_map.get(section_type, {})
+        raw_paragraphs = llm_section.get("paragraphs", [])
+        paragraphs = parse_paragraph_plans_fn(raw_paragraphs)
+        if not paragraphs:
+            n_sections = max(1, len(section_type_order))
+            default_sents = max(3, (total_words // WORDS_PER_SENTENCE) // n_sections)
+            paragraphs = generate_default_paragraphs_fn(section_type, default_sents, llm_section)
+
+        raw_figures = llm_section.get("figures", [])
+        raw_tables = llm_section.get("tables", [])
+        figure_placements = build_figure_placements_fn(raw_figures, figure_analyses or {})
+        table_placements = build_table_placements_fn(raw_tables, table_analyses or {})
+        figs_to_ref = llm_section.get("figures_to_reference", [])
+        tbls_to_ref = llm_section.get("tables_to_reference", [])
+
+        sections.append(
+            SectionPlan(
+                section_type=section_type,
+                section_title=llm_section.get("section_title", get_section_title_fn(section_type)),
+                paragraphs=paragraphs,
+                figures=figure_placements,
+                tables=table_placements,
+                figures_to_reference=figs_to_ref,
+                tables_to_reference=tbls_to_ref,
+                content_sources=llm_section.get("content_sources", get_default_sources_fn(section_type)),
+                depends_on=llm_section.get("depends_on", get_dependencies_fn(section_type)),
+                citation_budget=llm_section.get("citation_budget", {}),
+                topic_clusters=normalize_string_list_fn(llm_section.get("topic_clusters", []), max_items=4),
+                transition_intents=normalize_string_list_fn(llm_section.get("transition_intents", []), max_items=3),
+                sectioning_recommended=coerce_bool_fn(llm_section.get("sectioning_recommended", False)),
+                code_focus=normalize_code_focus(llm_section.get("code_focus", {})),
+                writing_guidance=llm_section.get("writing_guidance", ""),
+                order=order,
+            )
+        )
+
+    llm_total_paras = sum(len(sp.paragraphs) for sp in sections)
+    if llm_total_paras > 0 and llm_total_paras < target_paragraphs * 0.5:
+        scale = target_paragraphs / max(1, llm_total_paras)
+        for sp in sections:
+            if sp.section_type in ("abstract", "conclusion"):
+                continue
+            section_target_sents = int(sum(p.approx_sentences for p in sp.paragraphs) * scale)
+            sp.paragraphs = expand_paragraph_plan_fn(sp.paragraphs, section_target_sents, sp.section_type)
+        expanded_total = sum(len(sp.paragraphs) for sp in sections)
+        if logger:
+            logger.info(
+                "planner.plan_budget_expansion llm_paras=%d target=%d expanded=%d",
+                llm_total_paras, target_paragraphs, expanded_total,
+            )
+
+    raw_strategy = plan_data.get("citation_strategy", {})
+    if isinstance(raw_strategy, dict):
+        citation_strategy = {
+            "total_target": int(raw_strategy.get("total_target", 0) or 0),
+            "rationale": str(raw_strategy.get("rationale", "")),
+            "section_allocation": raw_strategy.get("section_allocation", {}),
+        }
+    else:
+        citation_strategy = {}
+
+    paper_plan = PaperPlan(
+        title=request.title,
+        paper_type=paper_type,
+        sections=sections,
+        contributions=plan_data.get("contributions", []),
+        narrative_style=narrative_style,
+        terminology=plan_data.get("terminology", {}),
+        structure_rationale=plan_data.get("structure_rationale", ""),
+        abstract_focus=plan_data.get("abstract_focus", ""),
+        citation_strategy=citation_strategy,
+    )
+
+    await assign_figure_table_definitions_fn(paper_plan, request, figure_analyses, table_analyses)
+    return paper_plan
