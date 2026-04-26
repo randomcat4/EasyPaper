@@ -18,6 +18,29 @@ if TYPE_CHECKING:
     from .models import FigureSpec, TableSpec
 
 
+_SIMPLE_CAPTION_RE = re.compile(r"(\\caption(?:\[[^\]]*\])?\{)([^{}]*)(\})")
+
+
+def normalize_latex_caption_prefixes(content: str) -> str:
+    """
+    Strip redundant Figure/Table numbering prefixes inside LaTeX captions.
+
+    LaTeX generates "Figure N" / "Table N" automatically from ``\\caption``.
+    Metadata and writer output may already include prefixes such as
+    "Figure 1.", which would otherwise render as "Figure 1: Figure 1. ...".
+    """
+    if not content:
+        return content
+
+    from ..shared.table_converter import normalize_caption
+
+    def _replace(match: re.Match[str]) -> str:
+        normalized = normalize_caption(match.group(2))
+        return f"{match.group(1)}{normalized}{match.group(3)}"
+
+    return _SIMPLE_CAPTION_RE.sub(_replace, content)
+
+
 def ensure_figures_defined(
     generated_sections: Dict[str, str],
     paper_plan: Optional["PaperPlan"],
@@ -82,11 +105,13 @@ def ensure_figures_defined(
             print(f"[EnsureFigures] Injecting missing figure '{fig_id}' in '{section_type}'")
             env_name = "figure*" if fig.wide else "figure"
             width = "\\textwidth" if fig.wide else "0.9\\linewidth"
+            caption = normalize_latex_caption_prefixes(f"\\caption{{{fig.caption}}}")
+            caption = caption.removeprefix("\\caption{").removesuffix("}")
             figure_latex = f"""
 \\begin{{{env_name}}}[htbp]
 \\centering
 \\includegraphics[width={width}]{{{fig_id}}}
-\\caption{{{fig.caption}}}\\label{{{fig_id}}}
+\\caption{{{caption}}}\\label{{{fig_id}}}
 \\end{{{env_name}}}
 """
 
@@ -250,6 +275,7 @@ def normalize_compile_sections(
         content = normalized_sections[section_type]
         content = fix_latex_references_fn(content)
         content = normalize_float_placement_fn(content)
+        content = normalize_latex_caption_prefixes(content)
         fixed_content, invalid, _valid = validate_and_fix_citations_fn(
             content,
             valid_citation_keys,

@@ -182,6 +182,39 @@ class TestFigurePlacementGuidance:
 
 
 class TestEnsureFiguresDefinedAnchoring:
+    def test_injected_figure_caption_strips_redundant_number_prefix(self):
+        from src.agents.metadata_agent.metadata_agent import MetaDataAgent
+        from src.agents.metadata_agent.models import FigureSpec
+        from src.agents.planner_agent.models import FigurePlacement, PaperPlan, ParagraphPlan, SectionPlan
+
+        agent = MetaDataAgent.__new__(MetaDataAgent)
+        paper_plan = PaperPlan(
+            title="Demo",
+            sections=[
+                SectionPlan(
+                    section_type="introduction",
+                    paragraphs=[ParagraphPlan(key_point="Introduce figure.")],
+                    figures=[FigurePlacement(figure_id="fig:overview")],
+                )
+            ],
+        )
+        figures = [
+            FigureSpec(
+                id="fig:overview",
+                caption="Figure 1. Overview of the framework.",
+                description="A diagram.",
+            )
+        ]
+
+        updated = agent._ensure_figures_defined(
+            {"introduction": "Introduce Figure~\\ref{fig:overview}."},
+            paper_plan,
+            figures,
+        )
+
+        assert "\\caption{Overview of the framework.}" in updated["introduction"]
+        assert "\\caption{Figure 1." not in updated["introduction"]
+
     def test_inserts_figure_after_anchor_paragraph_not_section_start(self):
         from src.agents.metadata_agent.metadata_agent import MetaDataAgent
         from src.agents.metadata_agent.models import FigureSpec
@@ -272,6 +305,27 @@ class TestEnsureFiguresDefinedAnchoring:
 
         assert content.startswith("Only paragraph.")
         assert content.rstrip().endswith("\\end{figure}")
+
+
+class TestCompileCaptionNormalization:
+    def test_normalize_latex_caption_prefixes_strips_figure_and_table_numbers(self):
+        from src.agents.metadata_agent.compile_support import normalize_latex_caption_prefixes
+
+        content = (
+            "\\begin{figure}\n"
+            "\\caption{Figure 1. Overview of BLIP-2.}\\label{fig:overview}\n"
+            "\\end{figure}\n"
+            "\\begin{table}\n"
+            "\\caption{Table 2: Main results.}\\label{tab:main}\n"
+            "\\end{table}"
+        )
+
+        normalized = normalize_latex_caption_prefixes(content)
+
+        assert "\\caption{Overview of BLIP-2.}" in normalized
+        assert "\\caption{Main results.}" in normalized
+        assert "Figure 1. Overview" not in normalized
+        assert "Table 2: Main" not in normalized
 
 
 # =========================================================================
