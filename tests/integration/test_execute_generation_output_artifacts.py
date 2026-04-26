@@ -350,6 +350,7 @@ async def test_execute_generation_compile_without_template_creates_iteration_out
         (sections_dir / "introduction.tex").write_text("Introduction content.", encoding="utf-8")
         (output_dir / "main.tex").write_text("\\input{sections/introduction}", encoding="utf-8")
         (output_dir / "references.bib").write_text("", encoding="utf-8")
+        (output_dir / "main.pdf").write_bytes(b"%PDF-1.4\n")
         return str(output_dir / "main.pdf"), str(output_dir), [], {}
 
     monkeypatch.setattr(agent, "_compile_pdf", AsyncMock(side_effect=_fake_compile_pdf))
@@ -367,7 +368,7 @@ async def test_execute_generation_compile_without_template_creates_iteration_out
     assert (tmp_path / "iteration_01" / "main.tex").is_file()
     assert (tmp_path / "iteration_01" / "references.bib").is_file()
     assert (tmp_path / "iteration_01" / "sections" / "introduction.tex").is_file()
-    assert not (tmp_path / "iteration_01_final").exists()
+    assert (tmp_path / "iteration_01_final" / "main.pdf").is_file()
 
 
 @pytest.mark.integration

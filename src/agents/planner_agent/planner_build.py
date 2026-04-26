@@ -3,6 +3,9 @@ Plan construction and VLM-analysis helpers for PlannerAgent.
 """
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from .models import (
@@ -40,15 +43,97 @@ async def analyze_tables(vlm_service, logger, tables: List[Any]) -> Dict[str, An
         return results
     for tbl in tables:
         file_path = getattr(tbl, "file_path", "") or ""
-        if not file_path:
+        content = getattr(tbl, "content", "") or ""
+        if not file_path and not content:
             continue
         try:
-            analysis = await vlm_service.analyze_table_image(file_path)
+            if file_path and _is_visual_table_path(file_path):
+                analysis = await vlm_service.analyze_table_image(file_path)
+            else:
+                with tempfile.TemporaryDirectory(prefix="easypaper_table_preview_") as tmp_dir:
+                    visual_path = _prepare_table_visual_analysis_path(tbl, logger, tmp_dir)
+                    if not visual_path:
+                        logger.warning(
+                            "planner.vlm_table_skipped id=%s reason=no_visual_preview",
+                            getattr(tbl, "id", ""),
+                        )
+                        continue
+                    analysis = await vlm_service.analyze_table_image(visual_path)
             results[tbl.id] = analysis
             logger.info("planner.vlm_table id=%s role=%s", tbl.id, analysis.semantic_role)
         except Exception as e:
             logger.warning("planner.vlm_table_error id=%s: %s", tbl.id, e)
     return results
+
+
+def _is_visual_table_path(file_path: str) -> bool:
+    suffix = Path(file_path or "").suffix.lower()
+    return suffix in {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+
+def _prepare_table_visual_analysis_path(table: Any, logger, output_dir: str) -> str:
+    """
+    Return a visual artifact path suitable for VLM table analysis.
+
+    Metadata table paths often point at CSV/Markdown files. The VLM service
+    expects an image/PDF, so text tables are first rendered into a standalone
+    table preview PDF and that PDF is passed to the VLM.
+    """
+    from ..shared.table_converter import (
+        build_table_preview_documents,
+        compile_table_preview_document,
+    )
+
+    table_id = getattr(table, "id", "") or "table"
+    file_path = getattr(table, "file_path", "") or ""
+    preview_table = SimpleNamespace(
+        id=table_id,
+        caption=getattr(table, "caption", "") or table_id,
+        content=getattr(table, "content", "") or "",
+        file_path=file_path,
+        auto_generate=getattr(table, "auto_generate", False),
+        wide=getattr(table, "wide", False),
+    )
+
+    try:
+        previews = build_table_preview_documents(
+            tables=[preview_table],
+            converted_tables={},
+            column_format="double",
+            allow_placeholder=False,
+        )
+    except Exception as e:
+        logger.warning(
+            "planner.vlm_table_preview_build_failed id=%s: %s",
+            table_id,
+            e,
+        )
+        return ""
+
+    preview_tex = previews.get(table_id, "")
+    if not preview_tex:
+        return ""
+
+    result = compile_table_preview_document(
+        table_id=table_id,
+        preview_tex=preview_tex,
+        output_dir=output_dir,
+        max_passes=2,
+        timeout_seconds=60,
+    )
+    if not result.get("success"):
+        logger.warning(
+            "planner.vlm_table_preview_compile_failed id=%s errors=%s",
+            table_id,
+            result.get("errors") or [],
+        )
+        return ""
+
+    pdf_path = str(result.get("pdf_path") or "")
+    if not pdf_path or not Path(pdf_path).is_file():
+        return ""
+
+    return pdf_path
 
 
 async def build_paper_plan(

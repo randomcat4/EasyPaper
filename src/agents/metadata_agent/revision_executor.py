@@ -116,6 +116,165 @@ class RevisionExecutor:
         """Join paragraph units back into section LaTeX text."""
         return "\n\n".join([p for p in paragraphs if p is not None]).strip()
 
+    @staticmethod
+    def _get_section_plan_from_memory(
+        memory: Optional[SessionMemory],
+        section_type: str,
+    ) -> Optional[Any]:
+        """Return the section plan carried by session memory, when available."""
+        plan = getattr(memory, "plan", None) if memory is not None else None
+        getter = getattr(plan, "get_section", None)
+        if callable(getter):
+            return getter(section_type)
+        return None
+
+    @staticmethod
+    def _planned_presentation_requirements(section_plan: Optional[Any]) -> List[Dict[str, Any]]:
+        """
+        Extract paragraph-level presentation requirements from a SectionPlan.
+
+        The requirement is generic: if the plan says selected key points inside a
+        paragraph should use a list presentation, later revisions must preserve a
+        LaTeX list for those points. This keeps presentation as part of the plan
+        contract instead of adding venue-specific branching.
+        """
+        if section_plan is None:
+            return []
+        all_paras_method = getattr(section_plan, "_all_paragraphs", None)
+        paragraphs = all_paras_method() if callable(all_paras_method) else (
+            getattr(section_plan, "paragraphs", None) or []
+        )
+        requirements: List[Dict[str, Any]] = []
+        for idx, para in enumerate(paragraphs):
+            presentation = getattr(para, "presentation", None)
+            if getattr(presentation, "mode", "prose") != "prose_with_list":
+                continue
+            list_items = [
+                str(item).strip()
+                for item in (getattr(presentation, "list_items", []) or [])
+                if str(item).strip()
+            ]
+            if not list_items:
+                continue
+            requirements.append(
+                {
+                    "paragraph_index": idx,
+                    "key_point": getattr(para, "key_point", ""),
+                    "list_label": getattr(presentation, "list_label", "") or "",
+                    "list_items": list_items,
+                    "closing_guidance": getattr(presentation, "closing_guidance", "") or "",
+                }
+            )
+        return requirements
+
+    @staticmethod
+    def _get_paragraph_plan(section_plan: Optional[Any], paragraph_index: int) -> Optional[Any]:
+        """Return a paragraph plan by flattened paragraph index, when available."""
+        if section_plan is None:
+            return None
+        all_paras_method = getattr(section_plan, "_all_paragraphs", None)
+        paragraphs = all_paras_method() if callable(all_paras_method) else (
+            getattr(section_plan, "paragraphs", None) or []
+        )
+        if 0 <= paragraph_index < len(paragraphs):
+            return paragraphs[paragraph_index]
+        return None
+
+    @classmethod
+    def _format_presentation_contract(cls, section_type: str, section_plan: Optional[Any]) -> str:
+        """Render planned paragraph presentation requirements for revision prompts."""
+        requirements = cls._planned_presentation_requirements(section_plan)
+        if not requirements:
+            return ""
+
+        lines = [
+            "Planned presentation contract:",
+            "- Preserve paragraph-internal presentation choices from the plan.",
+            "- A prose_with_list paragraph is still prose-framed: keep a lead-in, a LaTeX itemize block for the listed points, and optional closing prose.",
+            "- Do not flatten planned itemized contribution/key-point lists into plain prose during revisions.",
+        ]
+        for req in requirements:
+            lines.append(
+                f"- {section_type}.p{req['paragraph_index']}: "
+                f"keep an internal \\begin{{itemize}}...\\end{{itemize}} block."
+            )
+            if req["list_label"]:
+                lines.append(f"  - Lead-in/list label: {req['list_label']}")
+            for item in req["list_items"]:
+                lines.append(f"  - Planned item: {item}")
+            if req["closing_guidance"]:
+                lines.append(f"  - Closing guidance: {req['closing_guidance']}")
+        return "\n".join(lines)
+
+    @classmethod
+    def _format_paragraph_contract(
+        cls,
+        section_type: str,
+        paragraph_index: int,
+        paragraph_plan: Optional[Any],
+    ) -> str:
+        """Render presentation guidance for a single planned paragraph revision."""
+        if paragraph_plan is None:
+            return ""
+        presentation = getattr(paragraph_plan, "presentation", None)
+        if getattr(presentation, "mode", "prose") != "prose_with_list":
+            return ""
+        list_items = [
+            str(item).strip()
+            for item in (getattr(presentation, "list_items", []) or [])
+            if str(item).strip()
+        ]
+        if not list_items:
+            return ""
+
+        lines = [
+            "Planned presentation contract:",
+            f"- {section_type}.p{paragraph_index} is prose-framed but contains an internal LaTeX itemize list.",
+            "- Preserve the lead-in/list block/closing shape while revising this paragraph.",
+            "- Do not flatten the planned list into ordinary prose.",
+        ]
+        list_label = getattr(presentation, "list_label", "") or ""
+        if list_label:
+            lines.append(f"- Lead-in/list label: {list_label}")
+        for item in list_items:
+            lines.append(f"- Planned item: {item}")
+        closing = getattr(presentation, "closing_guidance", "") or ""
+        if closing:
+            lines.append(f"- Closing guidance: {closing}")
+        return "\n".join(lines)
+
+    @classmethod
+    def _preserves_presentation_contract(
+        cls,
+        section_type: str,
+        revised_content: str,
+        section_plan: Optional[Any],
+    ) -> Tuple[bool, str]:
+        """Check that a revision did not remove planned list presentation blocks."""
+        requirements = cls._planned_presentation_requirements(section_plan)
+        if not requirements:
+            return True, ""
+
+        itemize_blocks = re.findall(
+            r"\\begin\{itemize\}.*?\\end\{itemize\}",
+            revised_content or "",
+            flags=re.DOTALL,
+        )
+        item_count = len(re.findall(r"\\item(?:\s|\[|$)", revised_content or ""))
+        required_item_count = sum(len(req["list_items"]) for req in requirements)
+        if not itemize_blocks:
+            return (
+                False,
+                f"{section_type} revision removed planned LaTeX itemize presentation.",
+            )
+        if item_count < required_item_count:
+            return (
+                False,
+                f"{section_type} revision kept too few planned list items "
+                f"({item_count} < {required_item_count}).",
+            )
+        return True, ""
+
     # ------------------------------------------------------------------
     # Semantic consistency guard
     # ------------------------------------------------------------------
@@ -237,6 +396,11 @@ class RevisionExecutor:
             revision_prompt = sf.revision_prompt
             if not revision_prompt:
                 continue
+            section_plan = self._get_section_plan_from_memory(memory, sf.section_type)
+            presentation_contract = self._format_presentation_contract(
+                sf.section_type,
+                section_plan,
+            )
             task_contract = {
                 "target": sf.target_id or sf.section_type,
                 "target_level": "paragraph" if sf.target_paragraphs else "section",
@@ -252,6 +416,10 @@ class RevisionExecutor:
                 "target_paragraphs": sf.target_paragraphs or [],
                 "paragraph_instructions": sf.paragraph_instructions or {},
             }
+            if presentation_contract:
+                task_contract["constraints"]["do_not_change"].append(
+                    "Do not remove planned paragraph-internal itemized list presentation."
+                )
             if getattr(sf, "acceptance_criteria", None):
                 task_contract["acceptance_criteria"] = [str(x) for x in (sf.acceptance_criteria or [])]
             if memory is not None:
@@ -302,6 +470,7 @@ class RevisionExecutor:
                     memory=memory,
                     task_contract_base=task_contract,
                     valid_citation_keys=valid_citation_keys,
+                    section_plan=section_plan,
                 )
             else:
                 revised_content = await self._revise_section(
@@ -312,6 +481,7 @@ class RevisionExecutor:
                     memory=memory,
                     task_contract=task_contract,
                     valid_citation_keys=valid_citation_keys,
+                    section_plan=section_plan,
                 )
             
             if revised_content:
@@ -332,6 +502,24 @@ class RevisionExecutor:
                                 "keys": list(invalid_citations),
                             }
                         )
+                presentation_ok, presentation_reason = self._preserves_presentation_contract(
+                    sf.section_type,
+                    revised_content,
+                    section_plan,
+                )
+                if not presentation_ok:
+                    if decision_trace is not None:
+                        decision_trace.append({
+                            "section_type": sf.section_type,
+                            "decision": "keep_original_after_presentation_contract_regression",
+                            "reason": presentation_reason,
+                        })
+                    logger.warning(
+                        "revision rejected by presentation contract section=%s reason=%s",
+                        sf.section_type,
+                        presentation_reason,
+                    )
+                    continue
                 semantic_record = await self._run_semantic_consistency_guard(
                     section_type=sf.section_type,
                     before_text=before_content,
@@ -352,16 +540,32 @@ class RevisionExecutor:
                         section_type=sf.section_type,
                         current_content=before_content,
                         revision_prompt=revision_prompt,
-                        metadata=metadata,
-                        memory=memory,
-                        task_contract=task_contract,
-                        valid_citation_keys=valid_citation_keys,
-                    )
+                            metadata=metadata,
+                            memory=memory,
+                            task_contract=task_contract,
+                            valid_citation_keys=valid_citation_keys,
+                            section_plan=section_plan,
+                        )
                     if fallback_content:
                         fallback_content = self.host._fix_latex_references(fallback_content)
                         fallback_content, _, _ = self.host._validate_and_fix_citations(
                             fallback_content, valid_citation_keys, remove_invalid=True
                         )
+                        fallback_preserves_presentation, fallback_presentation_reason = (
+                            self._preserves_presentation_contract(
+                                sf.section_type,
+                                fallback_content,
+                                section_plan,
+                            )
+                        )
+                        if not fallback_preserves_presentation:
+                            if decision_trace is not None:
+                                decision_trace.append({
+                                    "section_type": sf.section_type,
+                                    "decision": "keep_original_after_failed_presentation_contract",
+                                    "reason": fallback_presentation_reason,
+                                })
+                            continue
                         fallback_semantic = await self._run_semantic_consistency_guard(
                             section_type=sf.section_type,
                             before_text=before_content,
@@ -489,12 +693,26 @@ class RevisionExecutor:
                     metadata=metadata,
                     memory=memory,
                     valid_citation_keys=valid_citation_keys,
+                    section_plan=self._get_section_plan_from_memory(memory, sec_type),
                 )
                 if revised and revised.strip():
                     revised = self.host._fix_latex_references(revised)
                     revised, _, _ = self.host._validate_and_fix_citations(
                         revised, valid_citation_keys, remove_invalid=True
                     )
+                    presentation_ok, presentation_reason = self._preserves_presentation_contract(
+                        sec_type,
+                        revised,
+                        self._get_section_plan_from_memory(memory, sec_type),
+                    )
+                    if not presentation_ok:
+                        if decision_trace is not None:
+                            decision_trace.append({
+                                "section_type": sec_type,
+                                "decision": "skip_sentence_revision_after_presentation_contract_regression",
+                                "reason": presentation_reason,
+                            })
+                        continue
                     generated_sections[sec_type] = revised
                     for sr in sections_results:
                         if sr.section_type == sec_type:
@@ -521,6 +739,7 @@ class RevisionExecutor:
         memory: Optional[SessionMemory] = None,
         task_contract_base: Optional[Dict[str, Any]] = None,
         valid_citation_keys: Optional[set] = None,
+        section_plan: Optional[Any] = None,
     ) -> Optional[str]:
         """
         Revise selected paragraphs, then reassemble the section.
@@ -538,6 +757,7 @@ class RevisionExecutor:
                 memory=memory,
                 task_contract=task_contract_base,
                 valid_citation_keys=valid_citation_keys,
+                section_plan=section_plan,
             )
 
         revised_any = False
@@ -556,6 +776,7 @@ class RevisionExecutor:
                 memory=memory,
                 task_contract=task_contract_base,
                 valid_citation_keys=valid_citation_keys,
+                paragraph_plan=self._get_paragraph_plan(section_plan, pidx),
             )
             if revised_paragraph and revised_paragraph.strip():
                 paragraphs[pidx] = revised_paragraph.strip()
@@ -572,6 +793,7 @@ class RevisionExecutor:
             memory=memory,
             task_contract=task_contract_base,
             valid_citation_keys=valid_citation_keys,
+            section_plan=section_plan,
         )
 
     # ------------------------------------------------------------------
@@ -586,6 +808,7 @@ class RevisionExecutor:
         metadata: "PaperMetaData",
         memory: Optional[SessionMemory] = None,
         valid_citation_keys: Optional[set] = None,
+        section_plan: Optional[Any] = None,
     ) -> Optional[str]:
         """
         Apply sentence-level revisions within a section.
@@ -643,6 +866,9 @@ class RevisionExecutor:
                     "\nReturn ONLY the revised sentence. Preserve LaTeX commands and citations.",
                 ]
                 revision_prompt = "\n".join(p for p in prompt_parts if p)
+                presentation_contract = self._format_presentation_contract(section_type, section_plan)
+                if presentation_contract:
+                    revision_prompt = f"{presentation_contract}\n\n{revision_prompt}"
 
                 try:
                     system_prompt = (
@@ -783,6 +1009,7 @@ class RevisionExecutor:
         memory: Optional[SessionMemory] = None,
         task_contract: Optional[Dict[str, Any]] = None,
         valid_citation_keys: Optional[set] = None,
+        section_plan: Optional[Any] = None,
     ) -> Optional[str]:
         """
         Revise a section based on feedback — delegates to WriterAgent.
@@ -840,6 +1067,11 @@ class RevisionExecutor:
 
             if revision_ctx:
                 user_message = f"{revision_ctx}\n\n{user_message}"
+            if section_plan is None:
+                section_plan = self._get_section_plan_from_memory(memory, section_type)
+            presentation_contract = self._format_presentation_contract(section_type, section_plan)
+            if presentation_contract:
+                user_message = f"{presentation_contract}\n\n{user_message}"
             user_message += (
                 "\n\nCitation guardrails:\n"
                 "- Preserve all existing valid \\cite{...} commands unless explicitly instructed to remove invalid ones.\n"
@@ -870,6 +1102,7 @@ class RevisionExecutor:
         memory: Optional[SessionMemory] = None,
         task_contract: Optional[Dict[str, Any]] = None,
         valid_citation_keys: Optional[set] = None,
+        paragraph_plan: Optional[Any] = None,
     ) -> Optional[str]:
         """
         Revise a single paragraph using WriterAgent.
@@ -912,6 +1145,13 @@ class RevisionExecutor:
             )
             if revision_ctx:
                 user_message = f"{revision_ctx}\n\n{user_message}"
+            presentation_contract = self._format_paragraph_contract(
+                section_type,
+                paragraph_index,
+                paragraph_plan,
+            )
+            if presentation_contract:
+                user_message = f"{presentation_contract}\n\n{user_message}"
             user_message += (
                 "\n\nCitation guardrails:\n"
                 "- Preserve existing valid citations in this paragraph.\n"

@@ -88,6 +88,28 @@ class ReviewOrchestrator:
         self._client: Any = None
         self._model_name: Optional[str] = None
 
+    @staticmethod
+    def _needs_final_compile(
+        *,
+        final_fingerprint: str,
+        last_compiled_fingerprint: str,
+        pdf_path: Optional[str],
+        final_dir: Path,
+    ) -> Tuple[bool, str]:
+        """Return whether the final deliverable directory needs a compile."""
+        if final_fingerprint != last_compiled_fingerprint:
+            return True, "content changed since last compile"
+        if not pdf_path:
+            return True, "no successful compiled PDF is available"
+        try:
+            latest_pdf_dir = Path(pdf_path).resolve().parent
+            expected_final_dir = final_dir.resolve()
+        except OSError:
+            return True, "latest PDF path could not be resolved"
+        if latest_pdf_dir != expected_final_dir:
+            return True, "latest compiled PDF is not in the final output directory"
+        return False, "no content changes since last compile"
+
     # ------------------------------------------------------------------
     # Lazy accessors
     # ------------------------------------------------------------------
@@ -849,9 +871,15 @@ class ReviewOrchestrator:
         # =====================================================================
         if compile_pdf and paper_dir:
             final_fp = self.host._executor._get_sections_fingerprint(generated_sections)
-            if final_fp != last_compiled_fingerprint:
-                print("[MetaDataAgent] Final pass: content changed since last compile — recompiling")
-                final_dir = paper_dir / f"iteration_{review_iterations:02d}_final"
+            final_dir = paper_dir / f"iteration_{review_iterations:02d}_final"
+            needs_final_compile, final_reason = self._needs_final_compile(
+                final_fingerprint=final_fp,
+                last_compiled_fingerprint=last_compiled_fingerprint,
+                pdf_path=pdf_path,
+                final_dir=final_dir,
+            )
+            if needs_final_compile:
+                print(f"[MetaDataAgent] Final pass: {final_reason}; compiling")
                 final_dir.mkdir(parents=True, exist_ok=True)
                 figure_base_path = getattr(metadata, "materials_root", None) or os.getcwd()
                 figure_paths = self.host._collect_figure_paths(metadata.figures, base_path=figure_base_path)
@@ -875,7 +903,7 @@ class ReviewOrchestrator:
                     errors.extend(final_errors)
                     print(f"[MetaDataAgent] Final pass compile errors: {final_errors[:2]}")
             else:
-                print("[MetaDataAgent] Final pass: no content changes since last compile — skipping")
+                print(f"[MetaDataAgent] Final pass: {final_reason}; skipping")
 
         return generated_sections, sections_results, review_iterations, target_word_count, pdf_path, errors
 
@@ -1239,6 +1267,7 @@ class ReviewOrchestrator:
                     "section": tbl.section,
                     "wide": tbl.wide,
                     "file_path": getattr(tbl, "file_path", None) or "",
+                    "content": getattr(tbl, "content", None) or "",
                 })
 
             planner_code_brief = format_code_context_for_planner(

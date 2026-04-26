@@ -322,6 +322,63 @@ class TestCompileCorePrompt:
         )
         assert "Q-Former" in result
 
+    def test_plain_paragraph_does_not_request_itemize(self):
+        from src.agents.shared.prompt_compiler import compile_core_prompt
+        from src.agents.planner_agent.models import ParagraphPlan
+
+        para = ParagraphPlan(
+            key_point="This paragraph should remain prose.",
+            supporting_points=["detail one", "detail two"],
+            approx_sentences=4,
+        )
+
+        result = compile_core_prompt(
+            paragraph_plan=para,
+            section_type="introduction",
+            section_title="Introduction",
+        )
+
+        assert "\\begin{itemize}" not in result
+        assert "Paragraph Presentation" not in result
+
+    def test_mixed_list_presentation_requests_internal_itemize(self):
+        from src.agents.shared.prompt_compiler import compile_core_prompt
+        from src.agents.planner_agent.models import (
+            ParagraphPlan,
+            ParagraphPresentation,
+        )
+
+        para = ParagraphPlan(
+            key_point="Summarize the paper's contributions.",
+            supporting_points=["Introduce the list with prose."],
+            role="conclusion",
+            presentation=ParagraphPresentation(
+                mode="prose_with_list",
+                list_label="In summary, our contributions are as follows:",
+                list_items=[
+                    "We propose a lightweight vision-language bridge.",
+                    "We demonstrate strong zero-shot image-to-text transfer.",
+                ],
+                closing_guidance="Close with a roadmap sentence.",
+            ),
+        )
+
+        result = compile_core_prompt(
+            paragraph_plan=para,
+            section_type="introduction",
+            section_title="Introduction",
+        )
+
+        assert "Paragraph Presentation" in result
+        assert "prose lead-in before the list" in result
+        assert "do not make the entire paragraph only a list" in result
+        assert "\\begin{itemize}" in result
+        assert "\\item" in result
+        assert "\\end{itemize}" in result
+        assert "We propose a lightweight vision-language bridge." in result
+        assert "We demonstrate strong zero-shot image-to-text transfer." in result
+        assert "Close with a roadmap sentence." in result
+
     def test_append_paragraph_entry_lists_figure_usage_summary(self):
         from src.agents.shared.prompt_compiler import _append_paragraph_entry
         from src.agents.planner_agent.models import FigureUsagePlan, ParagraphPlan

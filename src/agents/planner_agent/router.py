@@ -76,6 +76,7 @@ def create_planner_router(agent: "PlannerAgent") -> APIRouter:
                         section=tbl.get("section", ""),
                         wide=tbl.get("wide", False),
                         file_path=tbl.get("file_path", ""),
+                        content=tbl.get("content", ""),
                     ))
                 else:
                     tables.append(tbl)

@@ -133,6 +133,12 @@ Output JSON:
       "supporting_points": ["Evidence 1", "Evidence 2"],
       "approx_sentences": 5,
       "role": "motivation|problem_statement|definition|evidence|comparison|transition|summary",
+      "presentation": {{
+        "mode": "prose",
+        "list_label": "",
+        "list_items": [],
+        "closing_guidance": ""
+      }},
       "references_to_cite": ["ref_key1"],
       "figures_to_reference": [],
       "tables_to_reference": [],
@@ -160,8 +166,9 @@ For these venues, the Introduction MUST follow this narrative arc regardless of 
 1. Context/Motivation (topic role): What is the broad field and why does it matter
 2. Gap/Problem (evidence role): What are the limitations of current approaches; identify the specific gap
 3. Our Approach (evidence role): What do we propose to address the gap
-4. Contribution Summary (conclusion role): Explicitly list contributions as bullet points
-   (e.g., "• We propose...", "• We demonstrate...") and provide a brief roadmap
+4. Contribution Summary (conclusion role): Use prose framing plus
+   presentation.mode="prose_with_list" when contribution points should appear
+   as an internal itemized list, and provide a brief roadmap
 
 The number of paragraphs is determined by the content scope, NOT by word budget.
 If you have more content to cover, use more paragraphs. If less, use fewer.

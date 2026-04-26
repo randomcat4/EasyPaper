@@ -476,6 +476,37 @@ def _format_figure_reference_briefs(paragraph_plan: Any) -> str:
     return "\n".join(lines)
 
 
+def _format_paragraph_presentation_guidance(paragraph_plan: Any) -> str:
+    """Render paragraph-internal presentation guidance for decomposed writing."""
+    presentation = getattr(paragraph_plan, "presentation", None)
+    mode = getattr(presentation, "mode", "prose") if presentation is not None else "prose"
+    if mode != "prose_with_list":
+        return ""
+
+    list_items = list(getattr(presentation, "list_items", []) or [])
+    if not list_items:
+        return ""
+
+    lines = [
+        "\n### Paragraph Presentation",
+        "- This paragraph should remain a prose paragraph with an internal LaTeX itemized list.",
+        "- Write a prose lead-in before the list; do not make the entire paragraph only a list.",
+        "- Render the planned list items with \\begin{itemize}, \\item, and \\end{itemize}.",
+        "- Put the itemize environment on its own lines, with one \\item per planned point.",
+        "- After the list, add a closing or roadmap sentence only if it improves flow.",
+    ]
+    list_label = getattr(presentation, "list_label", "") or ""
+    if list_label:
+        lines.append(f"- Suggested lead-in/list label: {list_label}")
+    lines.append("- Planned list items:")
+    for item in list_items:
+        lines.append(f"  - {item}")
+    closing = getattr(presentation, "closing_guidance", "") or ""
+    if closing:
+        lines.append(f"- Closing guidance: {closing}")
+    return "\n".join(lines)
+
+
 def _format_structure_quality_contract(section_type: str, section_plan: Any) -> str:
     """
     Build a soft structure contract for writer quality control.
@@ -1562,6 +1593,9 @@ def compile_paragraph_prompt(
     if supporting_points:
         sp_text = "; ".join(supporting_points)
         prompt_parts.append(f"**Supporting points**: {sp_text}")
+    presentation_guidance = _format_paragraph_presentation_guidance(paragraph_plan)
+    if presentation_guidance:
+        prompt_parts.append(presentation_guidance)
     prompt_parts.append(f"**Target length**: ~{approx_sentences} sentences")
 
     if sentence_plans:
@@ -1688,6 +1722,9 @@ def compile_core_prompt(
     if supporting_points:
         sp_text = "; ".join(supporting_points)
         parts.append(f"**Supporting points**: {sp_text}")
+    presentation_guidance = _format_paragraph_presentation_guidance(paragraph_plan)
+    if presentation_guidance:
+        parts.append(presentation_guidance)
     parts.append(f"**Target length**: ~{approx_sentences} sentences")
 
     if sentence_plans:

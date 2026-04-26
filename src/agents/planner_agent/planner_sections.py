@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List
 
-from .models import ParagraphPlan, SectionPlan, SubSectionPlan
+from .models import ParagraphPlan, ParagraphPresentation, SectionPlan, SubSectionPlan
 
 STEP4_STRUCTURE_SYSTEM = (
     "You are an expert academic paper planner. "
@@ -32,12 +32,19 @@ def parse_paragraph_plans(raw_paragraphs: List[Dict[str, Any]]) -> List[Paragrap
     for raw in raw_paragraphs:
         if not isinstance(raw, dict):
             continue
+        presentation_raw = raw.get("presentation", {})
+        presentation = (
+            ParagraphPresentation(**presentation_raw)
+            if isinstance(presentation_raw, dict)
+            else ParagraphPresentation()
+        )
         paragraphs.append(
             ParagraphPlan(
                 key_point=raw.get("key_point", ""),
                 supporting_points=raw.get("supporting_points", []),
                 approx_sentences=raw.get("approx_sentences", 5),
                 role=raw.get("role", "evidence"),
+                presentation=presentation,
                 references_to_cite=raw.get("references_to_cite", []),
                 figures_to_reference=raw.get("figures_to_reference", []),
                 figure_usages=raw.get("figure_usages", []),
@@ -120,7 +127,8 @@ Introduction MUST follow this 4-paragraph narrative arc:
 1. Context (topic role): Establish the general research area and its importance.
 2. Gap/Limitation (evidence/analysis role): Identify limitations in prior work.
 3. Our Approach (evidence role): Introduce your method/solution.
-4. Contributions (conclusion role): Explicitly list main contributions as bullet points and provide a brief roadmap.
+4. Contributions (conclusion role): Use prose framing plus presentation.mode="prose_with_list"
+   when contribution points should appear as an internal itemized list, then provide a brief roadmap.
 """
     elif is_ai_venue:
         narrative_guidance = """
@@ -151,6 +159,12 @@ Output JSON:
       "supporting_points": ["detail 1", "detail 2"],
       "approx_sentences": 4,
       "role": "topic|evidence|analysis|transition|conclusion",
+      "presentation": {{
+        "mode": "prose",
+        "list_label": "",
+        "list_items": [],
+        "closing_guidance": ""
+      }},
       "references_to_cite": ["ref_key1"],
       "figures_to_reference": ["fig1"],
       "tables_to_reference": ["tab1"]
@@ -163,6 +177,10 @@ Guidelines:
 - Order paragraphs logically to fulfill the section mission.
 - Assign figures/tables to the most relevant paragraph.
 - approx_sentences: typically 3-6 for body paragraphs.
+- Use presentation.mode="prose" for ordinary prose paragraphs.
+- Use presentation.mode="prose_with_list" only when selected key points inside
+  the paragraph should be rendered as a LaTeX itemized list. Keep prose framing
+  in key_point/supporting_points and put the itemized points in presentation.list_items.
 Output valid JSON only."""
 
     data = await llm_json_call_fn(STEP5A_SYSTEM, prompt, f"step5a_{section.section_type}")
@@ -231,6 +249,12 @@ Output JSON:
       "supporting_points": ["detail 1", "detail 2"],
       "approx_sentences": 4,
       "role": "topic|evidence|analysis|transition|conclusion",
+      "presentation": {{
+        "mode": "prose",
+        "list_label": "",
+        "list_items": [],
+        "closing_guidance": ""
+      }},
       "references_to_cite": ["ref_key1"]
     }}
   ],
@@ -242,8 +266,9 @@ Guidelines:
 - Build on previous subsections' key_points for narrative continuity.
 - subsection_key_points will be passed to subsequent subsections as context.
 - For AI-targeted venues (CVPR, NeurIPS, ICML, ICLR, AAAI, etc.), the Introduction
-  must end with a dedicated contribution summary paragraph (role="conclusion")
-  that explicitly lists the main contributions as bullet points.
+  often ends with a dedicated contribution summary paragraph (role="conclusion")
+  that uses presentation.mode="prose_with_list" for contribution points that
+  should appear as an internal LaTeX itemized list.
 Output valid JSON only."""
 
         data = await llm_json_call_fn(STEP5B_SYSTEM, prompt, f"step5b_{section.section_type}_{i}")

@@ -8,6 +8,17 @@ from unittest.mock import AsyncMock
 import pytest
 
 
+class _MemoryWithPlan:
+    def __init__(self, plan):
+        self.plan = plan
+
+    def get_revision_context(self, section_type):
+        return ""
+
+    def get_issue_context(self, limit=20):
+        return {"unresolved_issues": []}
+
+
 def test_revision_executor_does_not_call_writer_run():
     from src.agents.metadata_agent.revision_executor import RevisionExecutor
 
@@ -173,3 +184,127 @@ async def test_revise_section_returns_none_when_rewrite_is_empty():
     )
 
     assert revised is None
+
+
+@pytest.mark.asyncio
+async def test_revise_section_leads_writer_with_planned_presentation_contract():
+    from src.agents.metadata_agent.revision_executor import RevisionExecutor
+    from src.agents.planner_agent.models import (
+        PaperPlan,
+        ParagraphPlan,
+        ParagraphPresentation,
+        SectionPlan,
+    )
+
+    plan = PaperPlan(sections=[
+        SectionPlan(
+            section_type="introduction",
+            paragraphs=[
+                ParagraphPlan(
+                    key_point="Summarize contributions",
+                    presentation=ParagraphPresentation(
+                        mode="prose_with_list",
+                        list_label="The contributions are:",
+                        list_items=["A modular method", "A strong evaluation"],
+                    ),
+                )
+            ],
+        )
+    ])
+    host = SimpleNamespace(
+        _writer=SimpleNamespace(rewrite_content=AsyncMock(return_value="Revised section text.")),
+    )
+    executor = RevisionExecutor(host)
+
+    await executor._revise_section(
+        section_type="introduction",
+        current_content="Original section text.",
+        revision_prompt="Improve clarity.",
+        metadata=None,
+        memory=_MemoryWithPlan(plan),
+    )
+
+    user_prompt = host._writer.rewrite_content.await_args.kwargs["user_prompt"]
+    assert "Planned presentation contract:" in user_prompt
+    assert "prose_with_list paragraph is still prose-framed" in user_prompt
+    assert "Do not flatten planned itemized contribution/key-point lists" in user_prompt
+    assert "A modular method" in user_prompt
+
+
+@pytest.mark.asyncio
+async def test_apply_revisions_rejects_revision_that_drops_planned_itemize():
+    from src.agents.metadata_agent.revision_executor import RevisionExecutor
+    from src.agents.planner_agent.models import (
+        PaperPlan,
+        ParagraphPlan,
+        ParagraphPresentation,
+        SectionPlan,
+    )
+    from src.agents.reviewer_agent.models import ReviewResult, SectionFeedback, SemanticCheckRecord
+
+    before = (
+        "The primary contributions are:\n"
+        "\\begin{itemize}\n"
+        "\\item A modular method.\n"
+        "\\item A strong evaluation.\n"
+        "\\end{itemize}\n"
+        "We next summarize the paper."
+    )
+    plan = PaperPlan(sections=[
+        SectionPlan(
+            section_type="introduction",
+            paragraphs=[
+                ParagraphPlan(
+                    key_point="Summarize contributions",
+                    presentation=ParagraphPresentation(
+                        mode="prose_with_list",
+                        list_items=["A modular method", "A strong evaluation"],
+                    ),
+                )
+            ],
+        )
+    ])
+    host = SimpleNamespace(
+        _writer=SimpleNamespace(
+            rewrite_content=AsyncMock(return_value="The primary contributions are a method and evaluation.")
+        ),
+        _fix_latex_references=lambda text: text,
+        _validate_and_fix_citations=lambda text, keys, remove_invalid=True: (text, [], []),
+    )
+    executor = RevisionExecutor(host)
+    executor._run_semantic_consistency_guard = AsyncMock(
+        return_value=SemanticCheckRecord(section_type="introduction", passed=True)
+    )
+    review_result = ReviewResult(
+        passed=False,
+        section_feedbacks=[
+            SectionFeedback(
+                section_type="introduction",
+                current_word_count=20,
+                target_word_count=20,
+                action="revise",
+                delta_words=0,
+                revision_prompt="Tighten the prose.",
+            )
+        ],
+    )
+    generated_sections = {"introduction": before}
+    sections_results = [
+        SimpleNamespace(section_type="introduction", latex_content=before, word_count=len(before.split()))
+    ]
+    decision_trace = []
+
+    revised = await executor._apply_revisions(
+        review_result=review_result,
+        generated_sections=generated_sections,
+        sections_results=sections_results,
+        valid_citation_keys=set(),
+        metadata=None,
+        memory=_MemoryWithPlan(plan),
+        decision_trace=decision_trace,
+    )
+
+    assert revised == set()
+    assert generated_sections["introduction"] == before
+    assert sections_results[0].latex_content == before
+    assert decision_trace[-1]["decision"] == "keep_original_after_presentation_contract_regression"
