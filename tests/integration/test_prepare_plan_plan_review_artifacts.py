@@ -116,6 +116,24 @@ async def test_prepare_plan_exports_plan_review_summary_and_artifact(
     async def _fake_create_plan(_: object, **kwargs: object) -> PaperPlan:
         captured.update(kwargs)
         agent._planner._last_plan_review_summary = review_summary
+        agent._planner._last_plan_evolution = {
+            "enabled": True,
+            "max_iterations": 2,
+            "initial": fake_plan.model_dump(mode="json"),
+            "iterations": [
+                {
+                    "iteration": 1,
+                    "before": fake_plan.model_dump(mode="json"),
+                    "issues": [
+                        issue.model_dump(mode="json")
+                        for issue in review_summary.iterations[0].issues
+                    ],
+                    "changed": False,
+                    "status": "pass_with_suggestions",
+                }
+            ],
+            "final_status": "pass_with_suggestions",
+        }
         return fake_plan
 
     monkeypatch.setattr(agent._planner, "create_plan", _fake_create_plan)
@@ -148,19 +166,31 @@ async def test_prepare_plan_exports_plan_review_summary_and_artifact(
 
     plan_path = tmp_path / "analysis" / "planning" / "paper_plan.json"
     review_path = tmp_path / "analysis" / "planning" / "plan_review.json"
+    evolution_path = tmp_path / "analysis" / "planning" / "paper_plan_evolution.json"
+    initial_path = tmp_path / "analysis" / "planning" / "paper_plan.initial.json"
+    before_path = tmp_path / "analysis" / "planning" / "paper_plan.review_01.before.json"
+    issues_path = tmp_path / "analysis" / "planning" / "paper_plan.review_01.issues.json"
     dag_path = tmp_path / "analysis" / "planning" / "evidence_dag.json"
     assert plan_path.is_file()
     assert review_path.is_file()
+    assert evolution_path.is_file()
+    assert initial_path.is_file()
+    assert before_path.is_file()
+    assert issues_path.is_file()
+    assert not (tmp_path / "analysis" / "planning" / "paper_plan.review_01.after.json").exists()
     assert dag_path.is_file()
     plan_payload = json.loads(plan_path.read_text(encoding="utf-8"))
     dag_payload = json.loads(dag_path.read_text(encoding="utf-8"))
     payload = json.loads(review_path.read_text(encoding="utf-8"))
+    evolution_payload = json.loads(evolution_path.read_text(encoding="utf-8"))
     assert plan_payload["title"] == metadata.title
     assert "sections" in plan_payload
     assert isinstance(dag_payload.get("evidence_nodes"), dict)
     assert isinstance(dag_payload.get("claim_nodes"), dict)
     assert isinstance(dag_payload.get("edges"), list)
     assert payload["final_status"] == "pass_with_suggestions"
+    assert evolution_payload["final_status"] == "pass_with_suggestions"
+    assert evolution_payload["iterations"][0]["issue_count"] == 1
 
 
 @pytest.mark.integration
@@ -217,6 +247,7 @@ async def test_prepare_plan_save_output_false_does_not_write_artifacts(
 
     assert not (tmp_path / "analysis" / "planning" / "paper_plan.json").exists()
     assert not (tmp_path / "analysis" / "planning" / "plan_review.json").exists()
+    assert not (tmp_path / "analysis" / "planning" / "paper_plan_evolution.json").exists()
     assert not (tmp_path / "analysis" / "planning" / "evidence_dag.json").exists()
 
 

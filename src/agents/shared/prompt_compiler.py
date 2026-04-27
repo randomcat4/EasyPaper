@@ -12,6 +12,7 @@ import os
 import re
 
 from ...prompts import PromptLoader as _PromptLoader
+from ..planner_agent.plan_review_rules import is_contribution_summary_paragraph_for_section
 from .table_converter import normalize_caption
 
 if TYPE_CHECKING:
@@ -476,7 +477,10 @@ def _format_figure_reference_briefs(paragraph_plan: Any) -> str:
     return "\n".join(lines)
 
 
-def _format_paragraph_presentation_guidance(paragraph_plan: Any) -> str:
+def _format_paragraph_presentation_guidance(
+    paragraph_plan: Any,
+    section_type: str = "",
+) -> str:
     """Render paragraph-internal presentation guidance for decomposed writing."""
     presentation = getattr(paragraph_plan, "presentation", None)
     mode = getattr(presentation, "mode", "prose") if presentation is not None else "prose"
@@ -487,14 +491,29 @@ def _format_paragraph_presentation_guidance(paragraph_plan: Any) -> str:
     if not list_items:
         return ""
 
+    is_contribution_summary = is_contribution_summary_paragraph_for_section(
+        section_type,
+        paragraph_plan,
+    )
+
     lines = [
         "\n### Paragraph Presentation",
         "- This paragraph should remain a prose paragraph with an internal LaTeX itemized list.",
         "- Write a prose lead-in before the list; do not make the entire paragraph only a list.",
         "- Render the planned list items with \\begin{itemize}, \\item, and \\end{itemize}.",
         "- Put the itemize environment on its own lines, with one \\item per planned point.",
-        "- After the list, add a closing or roadmap sentence only if it improves flow.",
     ]
+    if is_contribution_summary:
+        lines.append(
+            "- For this contribution-summary paragraph, the itemize block should be "
+            "the terminal rhetorical unit; do not add prose after \\end{itemize}."
+        )
+        lines.append(
+            "- Put any roadmap or closing prose before the contribution lead-in/list "
+            "or move it to a separate paragraph."
+        )
+    else:
+        lines.append("- After the list, add a closing or roadmap sentence only if it improves flow.")
     list_label = getattr(presentation, "list_label", "") or ""
     if list_label:
         lines.append(f"- Suggested lead-in/list label: {list_label}")
@@ -503,7 +522,10 @@ def _format_paragraph_presentation_guidance(paragraph_plan: Any) -> str:
         lines.append(f"  - {item}")
     closing = getattr(presentation, "closing_guidance", "") or ""
     if closing:
-        lines.append(f"- Closing guidance: {closing}")
+        if is_contribution_summary:
+            lines.append(f"- Closing/roadmap guidance to place before the terminal list: {closing}")
+        else:
+            lines.append(f"- Closing guidance: {closing}")
     return "\n".join(lines)
 
 
@@ -1593,7 +1615,10 @@ def compile_paragraph_prompt(
     if supporting_points:
         sp_text = "; ".join(supporting_points)
         prompt_parts.append(f"**Supporting points**: {sp_text}")
-    presentation_guidance = _format_paragraph_presentation_guidance(paragraph_plan)
+    presentation_guidance = _format_paragraph_presentation_guidance(
+        paragraph_plan,
+        section_type=section_type,
+    )
     if presentation_guidance:
         prompt_parts.append(presentation_guidance)
     prompt_parts.append(f"**Target length**: ~{approx_sentences} sentences")
@@ -1722,7 +1747,10 @@ def compile_core_prompt(
     if supporting_points:
         sp_text = "; ".join(supporting_points)
         parts.append(f"**Supporting points**: {sp_text}")
-    presentation_guidance = _format_paragraph_presentation_guidance(paragraph_plan)
+    presentation_guidance = _format_paragraph_presentation_guidance(
+        paragraph_plan,
+        section_type=section_type,
+    )
     if presentation_guidance:
         parts.append(presentation_guidance)
     parts.append(f"**Target length**: ~{approx_sentences} sentences")

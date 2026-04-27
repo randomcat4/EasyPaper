@@ -189,6 +189,11 @@ IMPORTANT:
   - For figures marked "REFERENCE ONLY", use them in paragraphs' "figures_to_reference"
     but do NOT add them to the "figures" array (they are defined elsewhere).
   - NEVER create a \\begin{{figure}} environment for a REFERENCE ONLY figure.
+- TABLE PLACEMENT RULES:
+  - Do NOT add result/performance/benchmark/ablation tables to the Introduction
+    "tables" array.
+  - In Introduction, quote essential headline numbers directly or reference a
+    result table that is defined later in experiment/result/analysis sections.
 Output valid JSON only."""
 
 _STEP6_PLAN_CRITIC_SYSTEM_DEFAULT = """You are a paper-plan critic.

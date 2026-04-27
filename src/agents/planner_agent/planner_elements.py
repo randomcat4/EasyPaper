@@ -124,6 +124,8 @@ def build_assignment_prompt(
     lines.append("## Rules")
     lines.append("- Performance/comparison tables -> result or experiment sections")
     lines.append("- Ablation tables -> analysis or result sections")
+    lines.append("- Do NOT define result/performance/benchmark/ablation tables in introduction")
+    lines.append("- Introduction may quote headline numbers or reference later-defined result tables")
     lines.append("- Architecture/method figures -> method section")
     lines.append("- Dataset/statistics tables -> experiment section")
     lines.append("- Spread elements evenly; max 3 per section")

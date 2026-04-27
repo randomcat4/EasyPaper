@@ -106,6 +106,7 @@ class ArtifactExporter:
         paper_dir: Path,
         paper_plan: Optional["PaperPlan"] = None,
         plan_review_summary: Optional[Dict[str, Any]] = None,
+        plan_evolution: Optional[Dict[str, Any]] = None,
         evidence_dag: Optional["EvidenceDAG"] = None,
     ) -> None:
         planning_dir = paper_dir / "analysis" / "planning"
@@ -117,11 +118,70 @@ class ArtifactExporter:
             )
         if plan_review_summary is not None:
             cls.write_json_file(planning_dir / "plan_review.json", plan_review_summary)
+        if plan_evolution and plan_evolution.get("enabled"):
+            cls._export_plan_evolution(planning_dir, plan_evolution)
         if evidence_dag is not None:
             cls.write_json_file(
                 planning_dir / "evidence_dag.json",
                 evidence_dag.to_serializable(),
             )
+
+    @classmethod
+    def _export_plan_evolution(
+        cls,
+        planning_dir: Path,
+        plan_evolution: Dict[str, Any],
+    ) -> None:
+        """Export detailed planner review snapshots plus a compact index."""
+        if "initial" in plan_evolution:
+            cls.write_json_file(planning_dir / "paper_plan.initial.json", plan_evolution["initial"])
+
+        compact_iterations: List[Dict[str, Any]] = []
+        for raw_iter in plan_evolution.get("iterations", []) or []:
+            if not isinstance(raw_iter, dict):
+                continue
+            iteration = int(raw_iter.get("iteration", len(compact_iterations) + 1) or 1)
+            prefix = planning_dir / f"paper_plan.review_{iteration:02d}"
+            if "before" in raw_iter:
+                cls.write_json_file(Path(f"{prefix}.before.json"), raw_iter["before"])
+            if "issues" in raw_iter:
+                cls.write_json_file(Path(f"{prefix}.issues.json"), raw_iter["issues"])
+            if "after" in raw_iter:
+                cls.write_json_file(Path(f"{prefix}.after.json"), raw_iter["after"])
+            issues = raw_iter.get("issues", []) or []
+            compact_iterations.append(
+                {
+                    "iteration": iteration,
+                    "status": raw_iter.get("status", ""),
+                    "changed": bool(raw_iter.get("changed", False)),
+                    "has_after": "after" in raw_iter,
+                    "issue_count": len(issues) if isinstance(issues, list) else 0,
+                    "blocking_issue_count": sum(
+                        1
+                        for issue in issues
+                        if isinstance(issue, dict)
+                        and issue.get("severity") in {"blocker", "major"}
+                    ) if isinstance(issues, list) else 0,
+                    "issues": [
+                        {
+                            "issue_id": issue.get("issue_id", ""),
+                            "severity": issue.get("severity", ""),
+                            "category": issue.get("category", ""),
+                            "section_type": issue.get("section_type", ""),
+                        }
+                        for issue in issues
+                        if isinstance(issue, dict)
+                    ],
+                }
+            )
+
+        compact = {
+            "enabled": True,
+            "max_iterations": plan_evolution.get("max_iterations", 0),
+            "final_status": plan_evolution.get("final_status", "not_run"),
+            "iterations": compact_iterations,
+        }
+        cls.write_json_file(planning_dir / "paper_plan_evolution.json", compact)
 
     @classmethod
     def export_generation_core_artifacts(

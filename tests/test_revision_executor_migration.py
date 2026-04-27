@@ -228,6 +228,7 @@ async def test_revise_section_leads_writer_with_planned_presentation_contract():
     assert "Planned presentation contract:" in user_prompt
     assert "prose_with_list paragraph is still prose-framed" in user_prompt
     assert "Do not flatten planned itemized contribution/key-point lists" in user_prompt
+    assert "Terminal list: do not add prose after \\end{itemize}" in user_prompt
     assert "A modular method" in user_prompt
 
 
@@ -308,3 +309,136 @@ async def test_apply_revisions_rejects_revision_that_drops_planned_itemize():
     assert generated_sections["introduction"] == before
     assert sections_results[0].latex_content == before
     assert decision_trace[-1]["decision"] == "keep_original_after_presentation_contract_regression"
+
+
+def test_presentation_contract_rejects_prose_after_terminal_contribution_list():
+    from src.agents.metadata_agent.revision_executor import RevisionExecutor
+    from src.agents.planner_agent.models import (
+        ParagraphPlan,
+        ParagraphPresentation,
+        SectionPlan,
+    )
+
+    section_plan = SectionPlan(
+        section_type="introduction",
+        paragraphs=[
+            ParagraphPlan(
+                key_point="Summarize contributions",
+                role="conclusion",
+                presentation=ParagraphPresentation(
+                    mode="prose_with_list",
+                    list_items=["A modular method", "A strong evaluation"],
+                ),
+            )
+        ],
+    )
+    revised = (
+        "Our contributions are:\n"
+        "\\begin{itemize}\n"
+        "\\item A modular method.\n"
+        "\\item A strong evaluation.\n"
+        "\\end{itemize}\n"
+        "We next describe the rest of the paper."
+    )
+
+    ok, reason = RevisionExecutor._preserves_presentation_contract(
+        "introduction",
+        revised,
+        section_plan,
+    )
+
+    assert ok is False
+    assert "terminal itemize" in reason
+
+
+def test_presentation_contract_allows_later_separate_paragraph_after_terminal_list():
+    from src.agents.metadata_agent.revision_executor import RevisionExecutor
+    from src.agents.planner_agent.models import (
+        ParagraphPlan,
+        ParagraphPresentation,
+        SectionPlan,
+    )
+
+    section_plan = SectionPlan(
+        section_type="introduction",
+        paragraphs=[
+            ParagraphPlan(
+                key_point="Summarize contributions",
+                role="conclusion",
+                presentation=ParagraphPresentation(
+                    mode="prose_with_list",
+                    list_items=["A modular method", "A strong evaluation"],
+                ),
+            )
+        ],
+    )
+    revised = (
+        "Our contributions are:\n"
+        "\\begin{itemize}\n"
+        "\\item A modular method.\n"
+        "\\item A strong evaluation.\n"
+        "\\end{itemize}\n\n"
+        "The rest of the introduction provides a separate roadmap paragraph."
+    )
+
+    ok, reason = RevisionExecutor._preserves_presentation_contract(
+        "introduction",
+        revised,
+        section_plan,
+    )
+
+    assert ok is True
+    assert reason == ""
+
+
+def test_terminal_contract_does_not_reject_nonterminal_intro_list_closing():
+    from src.agents.metadata_agent.revision_executor import RevisionExecutor
+    from src.agents.planner_agent.models import (
+        ParagraphPlan,
+        ParagraphPresentation,
+        SectionPlan,
+    )
+
+    section_plan = SectionPlan(
+        section_type="introduction",
+        paragraphs=[
+            ParagraphPlan(
+                key_point="Compare problem settings.",
+                role="analysis",
+                presentation=ParagraphPresentation(
+                    mode="prose_with_list",
+                    list_items=["Setting A", "Setting B"],
+                ),
+            ),
+            ParagraphPlan(
+                key_point="Summarize contributions.",
+                role="conclusion",
+                presentation=ParagraphPresentation(
+                    mode="prose_with_list",
+                    list_items=["A modular method", "A strong evaluation"],
+                ),
+            ),
+        ],
+    )
+    revised = (
+        "The settings differ as follows:\n"
+        "\\begin{itemize}\n"
+        "\\item Setting A.\n"
+        "\\item Setting B.\n"
+        "\\end{itemize}\n"
+        "These settings motivate the method.\n\n"
+        "Our contributions are:\n"
+        "\\begin{itemize}\n"
+        "\\item A modular method.\n"
+        "\\item A strong evaluation.\n"
+        "\\end{itemize}"
+    )
+
+    ok, reason = RevisionExecutor._preserves_presentation_contract(
+        "introduction",
+        revised,
+        section_plan,
+    )
+
+    assert ok is True
+    assert reason == ""

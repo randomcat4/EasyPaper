@@ -805,11 +805,17 @@ class MetaDataAgent(ReActAgent):
                         )
 
                     plan_review_obj = None
+                    plan_evolution = None
                     if self._planner and hasattr(self._planner, "get_last_plan_review_summary"):
                         try:
                             plan_review_obj = self._planner.get_last_plan_review_summary()
                         except Exception as e:
                             print(f"[MetaDataAgent] Warning: failed to collect plan review summary: {e}")
+                    if self._planner and hasattr(self._planner, "get_last_plan_evolution"):
+                        try:
+                            plan_evolution = self._planner.get_last_plan_evolution()
+                        except Exception as e:
+                            print(f"[MetaDataAgent] Warning: failed to collect plan evolution: {e}")
                     if plan_review_obj is not None:
                         plan_review_summary = plan_review_obj.model_dump(mode="json")
                         plan_review_iterations = list(plan_review_summary.get("iterations", []) or [])
@@ -817,6 +823,7 @@ class MetaDataAgent(ReActAgent):
                             self._artifacts.export_plan_artifacts(
                                 paper_dir=paper_dir,
                                 plan_review_summary=plan_review_summary,
+                                plan_evolution=plan_evolution,
                             )
 
                     # Phase 0b: Reference discovery
@@ -1925,18 +1932,9 @@ class MetaDataAgent(ReActAgent):
                     section_order.append(st)
                 if st not in section_titles:
                     section_titles[st] = st.replace("_", " ").title()
-            generated_sections = self._normalize_compile_sections(
-                generated_sections=generated_sections,
-                references=references,
-                section_order=section_order,
-                strip_code_path_references_fn=self._strip_code_path_references,
-                fix_latex_references_fn=self._fix_latex_references,
-                normalize_float_placement_fn=self._normalize_float_placement,
-                validate_and_fix_citations_fn=self._validate_and_fix_citations,
-                deduplicate_figure_environments_fn=self._deduplicate_figure_environments,
-            )
-
-            # Ensure all assigned figures have their environments created
+            # Ensure assigned floats exist before cross-section \ref{} cleanup.
+            # Otherwise planned refs look undefined and get stripped before
+            # direct injection can use them as placement anchors.
             if paper_plan and figures:
                 generated_sections = self._ensure_figures_defined(
                     generated_sections=generated_sections,
@@ -1966,6 +1964,17 @@ class MetaDataAgent(ReActAgent):
                     tables=metadata_tables,
                     converted_tables=converted_tables,
                 )
+
+            generated_sections = self._normalize_compile_sections(
+                generated_sections=generated_sections,
+                references=references,
+                section_order=section_order,
+                strip_code_path_references_fn=self._strip_code_path_references,
+                fix_latex_references_fn=self._fix_latex_references,
+                normalize_float_placement_fn=self._normalize_float_placement,
+                validate_and_fix_citations_fn=self._validate_and_fix_citations,
+                deduplicate_figure_environments_fn=self._deduplicate_figure_environments,
+            )
             figure_ids = self._collect_typesetter_figure_ids(
                 generated_sections=generated_sections,
                 figures=figures,

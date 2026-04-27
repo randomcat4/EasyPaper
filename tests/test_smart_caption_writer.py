@@ -378,6 +378,36 @@ class TestCompileCorePrompt:
         assert "We propose a lightweight vision-language bridge." in result
         assert "We demonstrate strong zero-shot image-to-text transfer." in result
         assert "Close with a roadmap sentence." in result
+        assert "terminal rhetorical unit" in result
+        assert "do not add prose after \\end{itemize}" in result
+
+    def test_non_contribution_list_presentation_allows_closing_prose(self):
+        from src.agents.shared.prompt_compiler import compile_core_prompt
+        from src.agents.planner_agent.models import (
+            ParagraphPlan,
+            ParagraphPresentation,
+        )
+
+        para = ParagraphPlan(
+            key_point="Compare implementation tradeoffs.",
+            supporting_points=["Discuss options before selecting one."],
+            role="analysis",
+            presentation=ParagraphPresentation(
+                mode="prose_with_list",
+                list_label="The tradeoffs are:",
+                list_items=["Latency.", "Memory.", "Maintainability."],
+                closing_guidance="Close by selecting the implementation path.",
+            ),
+        )
+
+        result = compile_core_prompt(
+            paragraph_plan=para,
+            section_type="method",
+            section_title="Method",
+        )
+
+        assert "After the list, add a closing or roadmap sentence" in result
+        assert "terminal rhetorical unit" not in result
 
     def test_append_paragraph_entry_lists_figure_usage_summary(self):
         from src.agents.shared.prompt_compiler import _append_paragraph_entry

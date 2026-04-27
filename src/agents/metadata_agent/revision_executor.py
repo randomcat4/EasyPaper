@@ -32,6 +32,7 @@ from ..reviewer_agent.models import (
 )
 from ..shared.session_memory import SessionMemory, ReviewRecord
 from ...models.evidence_graph import EvidenceDAG
+from ..planner_agent.plan_review_rules import is_contribution_summary_paragraph_for_section
 
 if TYPE_CHECKING:
     from .models import PaperMetaData, SectionResult
@@ -117,6 +118,14 @@ class RevisionExecutor:
         return "\n\n".join([p for p in paragraphs if p is not None]).strip()
 
     @staticmethod
+    def _has_same_paragraph_text_after_itemize(paragraph_text: str) -> bool:
+        """Return whether a paragraph has prose after its final itemize block."""
+        matches = list(re.finditer(r"\\end\{itemize\}", paragraph_text or ""))
+        if not matches:
+            return False
+        return bool((paragraph_text or "")[matches[-1].end():].strip())
+
+    @staticmethod
     def _get_section_plan_from_memory(
         memory: Optional[SessionMemory],
         section_type: str,
@@ -129,7 +138,18 @@ class RevisionExecutor:
         return None
 
     @staticmethod
-    def _planned_presentation_requirements(section_plan: Optional[Any]) -> List[Dict[str, Any]]:
+    def _is_terminal_contribution_list(section_type: str, paragraph_plan: Any) -> bool:
+        """Return whether a planned list should terminate its paragraph."""
+        return is_contribution_summary_paragraph_for_section(
+            section_type,
+            paragraph_plan,
+        )
+
+    @staticmethod
+    def _planned_presentation_requirements(
+        section_plan: Optional[Any],
+        section_type: str = "",
+    ) -> List[Dict[str, Any]]:
         """
         Extract paragraph-level presentation requirements from a SectionPlan.
 
@@ -163,6 +183,10 @@ class RevisionExecutor:
                     "list_label": getattr(presentation, "list_label", "") or "",
                     "list_items": list_items,
                     "closing_guidance": getattr(presentation, "closing_guidance", "") or "",
+                    "terminal_list": RevisionExecutor._is_terminal_contribution_list(
+                        section_type or getattr(section_plan, "section_type", ""),
+                        para,
+                    ),
                 }
             )
         return requirements
@@ -183,14 +207,15 @@ class RevisionExecutor:
     @classmethod
     def _format_presentation_contract(cls, section_type: str, section_plan: Optional[Any]) -> str:
         """Render planned paragraph presentation requirements for revision prompts."""
-        requirements = cls._planned_presentation_requirements(section_plan)
+        requirements = cls._planned_presentation_requirements(section_plan, section_type)
         if not requirements:
             return ""
 
         lines = [
             "Planned presentation contract:",
             "- Preserve paragraph-internal presentation choices from the plan.",
-            "- A prose_with_list paragraph is still prose-framed: keep a lead-in, a LaTeX itemize block for the listed points, and optional closing prose.",
+            "- A prose_with_list paragraph is still prose-framed: keep a lead-in and a LaTeX itemize block for the listed points.",
+            "- Closing prose is allowed only when the paragraph contract does not mark the list as terminal.",
             "- Do not flatten planned itemized contribution/key-point lists into plain prose during revisions.",
         ]
         for req in requirements:
@@ -204,6 +229,8 @@ class RevisionExecutor:
                 lines.append(f"  - Planned item: {item}")
             if req["closing_guidance"]:
                 lines.append(f"  - Closing guidance: {req['closing_guidance']}")
+            if req.get("terminal_list"):
+                lines.append("  - Terminal list: do not add prose after \\end{itemize}.")
         return "\n".join(lines)
 
     @classmethod
@@ -226,13 +253,18 @@ class RevisionExecutor:
         ]
         if not list_items:
             return ""
+        terminal_list = cls._is_terminal_contribution_list(section_type, paragraph_plan)
 
         lines = [
             "Planned presentation contract:",
             f"- {section_type}.p{paragraph_index} is prose-framed but contains an internal LaTeX itemize list.",
-            "- Preserve the lead-in/list block/closing shape while revising this paragraph.",
+            "- Preserve the planned lead-in and list block while revising this paragraph.",
             "- Do not flatten the planned list into ordinary prose.",
         ]
+        if terminal_list:
+            lines.append("- The itemize block is terminal: do not add prose after \\end{itemize}.")
+        else:
+            lines.append("- Closing prose is allowed only if it preserves the original planned shape.")
         list_label = getattr(presentation, "list_label", "") or ""
         if list_label:
             lines.append(f"- Lead-in/list label: {list_label}")
@@ -240,7 +272,10 @@ class RevisionExecutor:
             lines.append(f"- Planned item: {item}")
         closing = getattr(presentation, "closing_guidance", "") or ""
         if closing:
-            lines.append(f"- Closing guidance: {closing}")
+            if terminal_list:
+                lines.append(f"- Closing/roadmap guidance must appear before the terminal list: {closing}")
+            else:
+                lines.append(f"- Closing guidance: {closing}")
         return "\n".join(lines)
 
     @classmethod
@@ -251,7 +286,7 @@ class RevisionExecutor:
         section_plan: Optional[Any],
     ) -> Tuple[bool, str]:
         """Check that a revision did not remove planned list presentation blocks."""
-        requirements = cls._planned_presentation_requirements(section_plan)
+        requirements = cls._planned_presentation_requirements(section_plan, section_type)
         if not requirements:
             return True, ""
 
@@ -273,6 +308,21 @@ class RevisionExecutor:
                 f"{section_type} revision kept too few planned list items "
                 f"({item_count} < {required_item_count}).",
             )
+        revised_paragraphs = cls._split_section_paragraphs(revised_content or "")
+        for req in requirements:
+            if not req.get("terminal_list"):
+                continue
+            paragraph_index = int(req.get("paragraph_index", -1))
+            candidates = (
+                [revised_paragraphs[paragraph_index]]
+                if 0 <= paragraph_index < len(revised_paragraphs)
+                else revised_paragraphs
+            )
+            if any(cls._has_same_paragraph_text_after_itemize(p) for p in candidates):
+                return (
+                    False,
+                    f"{section_type} revision added prose after a terminal itemize block.",
+                )
         return True, ""
 
     # ------------------------------------------------------------------

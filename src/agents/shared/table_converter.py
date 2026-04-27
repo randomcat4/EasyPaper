@@ -15,7 +15,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Any, TYPE_CHECKING
+from typing import Dict, List, Optional, Any, TYPE_CHECKING, Tuple
 
 if TYPE_CHECKING:
     from ..metadata_agent.models import TableSpec
@@ -1752,6 +1752,9 @@ def inject_tables(
             table_map[tbl_id] = tbl
 
     _converted = converted_tables or {}
+    fallback_candidates = _table_fallback_insert_candidates(content)
+    used_fallback_indices: set[int] = set()
+    fallback_insertions: List[Tuple[int, int]] = []
 
     for tbl_id in tables_to_define:
         tbl = table_map.get(tbl_id)
@@ -1800,6 +1803,96 @@ def inject_tables(
             insert_pos = match.end()
             content = content[:insert_pos] + "\n" + table_latex + "\n" + content[insert_pos:]
         else:
-            content = content + "\n" + table_latex + "\n"
+            fallback_choice = _choose_table_fallback_candidate(
+                tbl_id=tbl_id,
+                table=tbl,
+                candidates=fallback_candidates,
+                used_indices=used_fallback_indices,
+            )
+            if fallback_choice is not None:
+                original_pos = fallback_candidates[fallback_choice][0]
+                adjusted_pos = original_pos + sum(
+                    length for pos, length in fallback_insertions if pos <= original_pos
+                )
+                insertion = "\n" + table_latex + "\n"
+                content = content[:adjusted_pos] + insertion + content[adjusted_pos:]
+                used_fallback_indices.add(fallback_choice)
+                fallback_insertions.append((original_pos, len(insertion)))
+            else:
+                content = content + "\n" + table_latex + "\n"
 
     return content
+
+
+def _table_fallback_insert_positions(content: str) -> List[int]:
+    """Find prose paragraph ends for spreading tables when refs are absent."""
+    return [pos for pos, _paragraph in _table_fallback_insert_candidates(content)]
+
+
+def _table_fallback_insert_candidates(content: str) -> List[Tuple[int, str]]:
+    """Find prose paragraphs that can host missing-ref table insertion."""
+    positions: List[Tuple[int, str]] = []
+    paragraph_pattern = re.compile(r'(?:^|\n\n)(.*?)(?=\n\n|$)', re.DOTALL)
+    for match in paragraph_pattern.finditer(content):
+        paragraph = match.group(1).strip()
+        if not paragraph:
+            continue
+        if paragraph.startswith(("\\section", "\\subsection", "\\subsubsection")):
+            continue
+        if "\\begin{table" in paragraph:
+            continue
+        positions.append((match.end(1), paragraph))
+    return positions
+
+
+def _choose_table_fallback_candidate(
+    tbl_id: str,
+    table: Any,
+    candidates: List[Tuple[int, str]],
+    used_indices: set[int],
+) -> Optional[int]:
+    """Choose the best prose paragraph for a table without an explicit ref."""
+    available = [idx for idx in range(len(candidates)) if idx not in used_indices]
+    if not available:
+        return None
+
+    caption = getattr(table, "caption", "") or ""
+    description = getattr(table, "description", "") or ""
+    query_text = " ".join([tbl_id, caption, description])
+    query_terms = _table_match_terms(query_text)
+    if "overview" in query_terms:
+        for idx in available:
+            paragraph_terms = _table_match_terms(candidates[idx][1])
+            if paragraph_terms & {"setup", "configuration", "benchmark", "benchmarks"}:
+                return idx
+
+    best_idx: Optional[int] = None
+    best_score = 0
+    for idx in available:
+        paragraph_terms = _table_match_terms(candidates[idx][1])
+        score = len(query_terms & paragraph_terms)
+        if score > best_score:
+            best_score = score
+            best_idx = idx
+
+    if best_idx is not None and best_score > 0:
+        return best_idx
+    return available[0]
+
+
+def _table_match_terms(text: str) -> set[str]:
+    """Normalize text into coarse terms for table-to-paragraph matching."""
+    terms = set(re.findall(r"[A-Za-z0-9]+", text.lower()))
+    expanded = set(terms)
+    for term in terms:
+        if term in {"vqa", "vqav2", "ok", "okvqa", "gqa"}:
+            expanded.add("question")
+            expanded.add("answering")
+        if term in {"caption", "captioning", "coco", "nocaps"}:
+            expanded.add("generation")
+            expanded.add("captioning")
+        if term in {"retrieval", "flickr", "flickr30k"}:
+            expanded.add("retrieval")
+        if term in {"overview", "setup", "pre", "training", "pretraining"}:
+            expanded.add("setup")
+    return expanded

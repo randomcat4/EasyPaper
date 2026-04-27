@@ -176,8 +176,21 @@ def ensure_tables_defined(
         return generated_sections
 
     _converted = converted_tables or {}
-    known_ids = set(_converted.keys())
+    assigned_ids = {
+        table_id
+        for section in paper_plan.sections
+        for table_id in (section.get_table_ids_to_define() or [])
+    }
     print(f"[DirectInject] Starting: {len(_converted)} converted tables, sections={list(generated_sections.keys())}")
+
+    if assigned_ids:
+        for section_type, content in list(generated_sections.items()):
+            stripped = strip_writer_tables(content, assigned_ids)
+            if stripped != content:
+                generated_sections[section_type] = stripped
+                print(
+                    f"[DirectInject] Stripped assigned Writer table(s) from '{section_type}'"
+                )
 
     for section in paper_plan.sections:
         section_type = section.section_type
@@ -189,15 +202,9 @@ def ensure_tables_defined(
 
         print(f"[DirectInject] Section '{section_type}' has tables_to_define={tables_to_define}")
         content = generated_sections[section_type]
-        stripped = strip_writer_tables(content, known_ids)
-        if stripped != content:
-            stripped_ids = known_ids & set(tables_to_define)
-            if stripped_ids:
-                print(f"[DirectInject] Stripped Writer tables {stripped_ids} in '{section_type}'")
-
-        result = inject_tables(stripped, section, tables, _converted)
-        if result != stripped:
-            print(f"[DirectInject] Injected tables in '{section_type}' (content grew {len(stripped)}->{len(result)} chars)")
+        result = inject_tables(content, section, tables, _converted)
+        if result != content:
+            print(f"[DirectInject] Injected tables in '{section_type}' (content grew {len(content)}->{len(result)} chars)")
         generated_sections[section_type] = result
 
     return generated_sections

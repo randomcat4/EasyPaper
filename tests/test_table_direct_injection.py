@@ -397,6 +397,93 @@ class TestInjectTablesAtFirstRef:
         assert "\\begin{table}" in result
         assert result.index("\\begin{table}") > len(content) - 5
 
+    def test_multiple_no_ref_tables_are_spread_across_paragraphs(self):
+        """If refs are missing, fallback injection should not pile tables together."""
+        from src.agents.shared.table_converter import inject_tables
+
+        content = (
+            "\\subsection{Setup}\n\n"
+            "The setup paragraph describes the benchmark suite.\n\n"
+            "\\subsection{VQA}\n\n"
+            "The VQA paragraph discusses question answering results.\n\n"
+            "\\subsection{Captioning}\n\n"
+            "The captioning paragraph discusses generation results."
+        )
+        converted = {
+            "tab:a": "\\begin{table}[htbp]\n\\caption{A}\\label{tab:a}\n\\begin{tabular}{lc}\n\\end{tabular}\n\\end{table}",
+            "tab:b": "\\begin{table}[htbp]\n\\caption{B}\\label{tab:b}\n\\begin{tabular}{lc}\n\\end{tabular}\n\\end{table}",
+            "tab:c": "\\begin{table}[htbp]\n\\caption{C}\\label{tab:c}\n\\begin{tabular}{lc}\n\\end{tabular}\n\\end{table}",
+        }
+        tables = [
+            _make_table_spec("tab:a", caption="A"),
+            _make_table_spec("tab:b", caption="B"),
+            _make_table_spec("tab:c", caption="C"),
+        ]
+        section_plan = _make_section_plan(
+            tables=[
+                _make_table_placement("tab:a"),
+                _make_table_placement("tab:b"),
+                _make_table_placement("tab:c"),
+            ],
+        )
+
+        result = inject_tables(content, section_plan, tables, converted)
+
+        assert result.count("\\begin{table}") == 3
+        assert "\\FloatBarrier" not in result
+        assert (
+            result.index("setup paragraph")
+            < result.index("\\label{tab:a}")
+            < result.index("\\subsection{VQA}")
+            < result.index("VQA paragraph")
+            < result.index("\\label{tab:b}")
+            < result.index("\\subsection{Captioning}")
+            < result.index("captioning paragraph")
+            < result.index("\\label{tab:c}")
+        )
+
+    def test_no_ref_tables_prefer_semantic_paragraph_match(self):
+        """Fallback placement should match obvious table topics when refs are absent."""
+        from src.agents.shared.table_converter import inject_tables
+
+        content = (
+            "\\subsection{Setup}\n\n"
+            "The setup paragraph describes pre-training data and model configuration.\n\n"
+            "\\subsection{VQA}\n\n"
+            "The VQA paragraph discusses zero-shot question answering on VQAv2 and GQA.\n\n"
+            "The efficiency paragraph compares trainable parameters across models.\n\n"
+            "\\subsection{Captioning}\n\n"
+            "The captioning paragraph discusses COCO and NoCaps generation results."
+        )
+        converted = {
+            "tab:zero_shot_overview": "\\begin{table}[htbp]\n\\caption{Overview}\\label{tab:zero_shot_overview}\n\\begin{tabular}{lc}\n\\end{tabular}\n\\end{table}",
+            "tab:zero_shot_vqa": "\\begin{table}[htbp]\n\\caption{Zero-shot visual question answering}\\label{tab:zero_shot_vqa}\n\\begin{tabular}{lc}\n\\end{tabular}\n\\end{table}",
+            "tab:captioning": "\\begin{table}[htbp]\n\\caption{Image captioning on COCO and NoCaps}\\label{tab:captioning}\n\\begin{tabular}{lc}\n\\end{tabular}\n\\end{table}",
+        }
+        tables = [
+            _make_table_spec("tab:zero_shot_overview", caption="Overview"),
+            _make_table_spec("tab:zero_shot_vqa", caption="Zero-shot visual question answering"),
+            _make_table_spec("tab:captioning", caption="Image captioning on COCO and NoCaps"),
+        ]
+        section_plan = _make_section_plan(
+            tables=[
+                _make_table_placement("tab:zero_shot_overview"),
+                _make_table_placement("tab:zero_shot_vqa"),
+                _make_table_placement("tab:captioning"),
+            ],
+        )
+
+        result = inject_tables(content, section_plan, tables, converted)
+
+        assert (
+            result.index("pre-training data")
+            < result.index("\\label{tab:zero_shot_overview}")
+            < result.index("zero-shot question answering")
+            < result.index("\\label{tab:zero_shot_vqa}")
+            < result.index("COCO and NoCaps generation")
+            < result.index("\\label{tab:captioning}")
+        )
+
     def test_multiple_tables_injected_at_respective_refs(self):
         """Each table injected after its own first \\ref."""
         from src.agents.shared.table_converter import inject_tables
@@ -489,6 +576,49 @@ class TestInjectTablesAtFirstRef:
 
 class TestDirectInjectionPipeline:
     """End-to-end: strip Writer tables, then inject pre-converted tables."""
+
+    def test_ensure_tables_defined_removes_assigned_table_from_wrong_section(self):
+        """A Writer-created assigned table is removed outside its planned section."""
+        from src.agents.metadata_agent.compile_support import ensure_tables_defined
+
+        converted = (
+            "\\begin{table}[htbp]\n"
+            "\\caption{Results}\\label{tab:r1}\n"
+            "\\begin{tabular}{lc}\nA & B\\\\\n\\end{tabular}\n"
+            "\\end{table}"
+        )
+        intro_with_wrong_table = (
+            "Intro quotes the headline number.\n"
+            "\\begin{table}[htbp]\n"
+            "\\caption{Results}\\label{tab:r1}\n"
+            "\\begin{tabular}{lc}\nA & B\\\\\n\\end{tabular}\n"
+            "\\end{table}"
+        )
+        experiment = "Detailed results appear in Table~\\ref{tab:r1}."
+        paper_plan = _make_paper_plan(
+            [
+                _make_section_plan(section_type="introduction"),
+                _make_section_plan(
+                    tables=[_make_table_placement("tab:r1")],
+                    section_type="experiment",
+                ),
+            ]
+        )
+
+        result = ensure_tables_defined(
+            generated_sections={
+                "introduction": intro_with_wrong_table,
+                "experiment": experiment,
+            },
+            paper_plan=paper_plan,
+            tables=[_make_table_spec("tab:r1", caption="Results")],
+            converted_tables={"tab:r1": converted},
+        )
+
+        assert "\\begin{table}" not in result["introduction"]
+        assert "Intro quotes the headline number." in result["introduction"]
+        assert result["experiment"].count("\\begin{table}") == 1
+        assert "\\label{tab:r1}" in result["experiment"]
 
     def test_strip_then_inject_replaces_simplified_table(self):
         """Writer's simplified table replaced by full pre-converted table."""

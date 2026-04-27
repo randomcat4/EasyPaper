@@ -57,6 +57,12 @@ from .planner_utils import (
     paper_plan_to_json,
     safe_load_json,
 )
+from .plan_review_rules import (
+    classify_intro_table_semantics,
+    deterministic_plan_review_issues,
+    is_advisory_plan_issue,
+    is_intro_like_section,
+)
 from .planner_context import (
     format_code_assets_for_planning,
     format_research_context_for_planning,
@@ -157,6 +163,7 @@ class PlannerAgent(BaseAgent):
         self.vlm_service = vlm_service
         self._last_plan: Optional[PaperPlan] = None
         self._last_plan_review_summary: Optional[PlanReviewSummary] = None
+        self._last_plan_evolution: Optional[Dict[str, Any]] = None
         self.enable_plan_review: bool = True
         self.plan_review_max_iterations: int = 2
         self._router = self._create_router()
@@ -204,6 +211,139 @@ class PlannerAgent(BaseAgent):
             - `PlanReviewSummary` or None: Most recent review summary.
         """
         return self._last_plan_review_summary
+
+    def get_last_plan_evolution(self) -> Optional[Dict[str, Any]]:
+        """
+        Return the latest planner-owned plan-evolution trace.
+        - **Returns**:
+            - `dict` or None: Review snapshots for artifact export.
+        """
+        return self._last_plan_evolution
+
+    @staticmethod
+    def _build_table_provenance(tables: Optional[List[Any]]) -> Dict[str, Any]:
+        """
+        Build side-context table metadata keyed by table id for plan review.
+        - **Description**:
+            - Keeps review semantics out of the paper-plan schema.
+        """
+        provenance: Dict[str, Any] = {}
+        for table in tables or []:
+            table_id = str(getattr(table, "id", "") or "")
+            if not table_id and isinstance(table, dict):
+                table_id = str(table.get("id", "") or "")
+            if not table_id:
+                continue
+            if hasattr(table, "model_dump"):
+                provenance[table_id] = table.model_dump()
+            elif isinstance(table, dict):
+                provenance[table_id] = dict(table)
+            else:
+                provenance[table_id] = {
+                    key: getattr(table, key, "")
+                    for key in ("id", "caption", "description", "content", "section")
+                    if hasattr(table, key)
+                }
+        return provenance
+
+    @staticmethod
+    def _section_base_for_table_remap(section_type: str) -> str:
+        """
+        Normalize a section type for result-table remap decisions.
+
+        This reuses the shared section normalizer and layers duplicate-section
+        suffix stripping on top so names such as ``results_2`` map to
+        ``result``.
+        """
+        normalized = normalize_section_type_name(section_type)
+        base = re.sub(r"_\d+$", "", normalized)
+        return normalize_section_type_name(base)
+
+    @classmethod
+    def _is_excluded_table_remap_section(cls, section_type: str) -> bool:
+        base = cls._section_base_for_table_remap(section_type)
+        return (
+            base in {"abstract", "conclusion", "related_work"}
+            or is_intro_like_section(section_type)
+            or is_intro_like_section(base)
+        )
+
+    @classmethod
+    def _find_result_table_destination(
+        cls,
+        paper_plan: PaperPlan,
+        current_section_type: str,
+    ) -> Optional[SectionPlan]:
+        candidates = [
+            section for section in paper_plan.sections
+            if section.section_type != current_section_type
+            and not cls._is_excluded_table_remap_section(section.section_type)
+        ]
+        priority = ("result", "experiment", "evaluation", "analysis", "method")
+        for base in priority:
+            for section in candidates:
+                if cls._section_base_for_table_remap(section.section_type) == base:
+                    return section
+        return candidates[0] if candidates else None
+
+    def _table_semantics(
+        self,
+        table_id: str,
+        placement: Optional[Any],
+        table_info: Optional[Any],
+        table_provenance: Optional[Dict[str, Any]],
+        table_analyses: Optional[Dict[str, Any]],
+    ) -> str:
+        analyses = table_analyses or {}
+        return classify_intro_table_semantics(
+            table_id,
+            placement=placement,
+            table_provenance=table_provenance,
+            table_info=table_info,
+            table_analysis=analyses.get(table_id),
+        )
+
+    def _sanitize_intro_result_tables(
+        self,
+        paper_plan: PaperPlan,
+        table_infos: Dict[str, Any],
+        table_provenance: Dict[str, Any],
+        table_analyses: Optional[Dict[str, Any]],
+    ) -> None:
+        """Move or drop pre-populated result-like tables from introductions."""
+        moves: List[tuple[SectionPlan, Optional[SectionPlan], TablePlacement]] = []
+        for section in paper_plan.sections:
+            if not is_intro_like_section(section.section_type):
+                continue
+            for placement in list(section.tables):
+                table_id = placement.table_id
+                classification = self._table_semantics(
+                    table_id,
+                    placement,
+                    table_infos.get(table_id),
+                    table_provenance,
+                    table_analyses,
+                )
+                if classification != "result_like":
+                    continue
+                target = self._find_result_table_destination(
+                    paper_plan,
+                    section.section_type,
+                )
+                if not target:
+                    logger.warning(
+                        "planner.intro_result_table_definition_dropped table_id=%s",
+                        table_id,
+                    )
+                moves.append((section, target, placement))
+
+        for source, target, placement in moves:
+            source.tables = [
+                table for table in source.tables
+                if table.table_id != placement.table_id
+            ]
+            if target and all(table.table_id != placement.table_id for table in target.tables):
+                target.tables.append(placement)
 
     _build_figure_placements = staticmethod(build_figure_placements)
     _build_table_placements = staticmethod(build_table_placements)
@@ -343,9 +483,17 @@ class PlannerAgent(BaseAgent):
         """Ensure each figure/table is defined in exactly one section."""
         all_figures = {f.id: f for f in (request.figures or [])}
         all_tables = {t.id: t for t in (request.tables or [])}
+        table_provenance = self._build_table_provenance(request.tables or [])
 
-        if not all_figures and not all_tables:
+        if not all_figures and not all_tables and not any(s.tables for s in paper_plan.sections):
             return
+
+        self._sanitize_intro_result_tables(
+            paper_plan,
+            all_tables,
+            table_provenance,
+            table_analyses,
+        )
 
         figures_defined = set()
         tables_defined = set()
@@ -425,15 +573,37 @@ class PlannerAgent(BaseAgent):
             if not target:
                 continue
             vlm_data = ta.get(tbl_id)
-            target.tables.append(
-                TablePlacement(
-                    table_id=tbl_id,
-                    semantic_role=getattr(vlm_data, "semantic_role", "") if vlm_data else "",
-                    message=getattr(vlm_data, "message", "") if vlm_data else "",
-                    is_wide=getattr(vlm_data, "is_wide", False) if vlm_data else should_be_wide_table(tbl_info),
-                    position_hint="mid",
-                )
+            placement = TablePlacement(
+                table_id=tbl_id,
+                semantic_role=getattr(vlm_data, "semantic_role", "") if vlm_data else "",
+                message=getattr(vlm_data, "message", "") if vlm_data else "",
+                is_wide=getattr(vlm_data, "is_wide", False) if vlm_data else should_be_wide_table(tbl_info),
+                position_hint="mid",
             )
+            classification = self._table_semantics(
+                tbl_id,
+                placement,
+                tbl_info,
+                table_provenance,
+                table_analyses,
+            )
+            if (
+                is_intro_like_section(target.section_type)
+                and classification == "result_like"
+            ):
+                remap_target = self._find_result_table_destination(
+                    paper_plan,
+                    target.section_type,
+                )
+                if remap_target:
+                    target = remap_target
+                else:
+                    logger.warning(
+                        "planner.intro_result_table_definition_skipped table_id=%s",
+                        tbl_id,
+                    )
+                    continue
+            target.tables.append(placement)
 
     async def _decide_section_structure(
         self,
@@ -595,7 +765,12 @@ class PlannerAgent(BaseAgent):
         logger.error("planner.%s all_attempts_failed", label)
         return {}
 
-    async def _criticize_plan(self, plan: PaperPlan, iteration: int) -> PlanReviewIteration:
+    async def _criticize_plan(
+        self,
+        plan: PaperPlan,
+        iteration: int,
+        table_provenance: Optional[Dict[str, Any]] = None,
+    ) -> PlanReviewIteration:
         """
         Run one critic pass and normalize issues.
         - **Args**:
@@ -674,6 +849,13 @@ class PlannerAgent(BaseAgent):
                 ),
             )
 
+        issues.extend(
+            deterministic_plan_review_issues(
+                plan,
+                table_provenance=table_provenance,
+            )
+        )
+
         return PlanReviewIteration(
             iteration=iteration,
             critique=critique,
@@ -700,7 +882,7 @@ class PlannerAgent(BaseAgent):
         try:
             prompt = STEP7_PLAN_OPTIMIZER_USER.format(
                 paper_plan_json=paper_plan_to_json(plan),
-                issues_json=json.dumps(
+                review_issues_json=json.dumps(
                     [issue.model_dump() for issue in issues],
                     ensure_ascii=False,
                     indent=2,
@@ -731,6 +913,7 @@ class PlannerAgent(BaseAgent):
         plan: PaperPlan,
         max_iterations: int = 2,
         enabled: bool = True,
+        table_provenance: Optional[Dict[str, Any]] = None,
     ) -> tuple[PaperPlan, PlanReviewSummary]:
         """
         Run iterative critic-optimizer refinement over a plan.
@@ -748,40 +931,94 @@ class PlannerAgent(BaseAgent):
             iterations=[],
             final_status="not_run",
         )
+        self._last_plan_evolution = None
         if not enabled or max_iterations <= 0:
             summary.final_status = "skipped"
             return plan, summary
 
         current_plan = plan
+        evolution: Dict[str, Any] = {
+            "enabled": True,
+            "max_iterations": max(0, int(max_iterations)),
+            "initial": plan.model_dump(mode="json"),
+            "iterations": [],
+            "final_status": "not_run",
+        }
         for iteration in range(1, max_iterations + 1):
-            review_iter = await self._criticize_plan(current_plan, iteration)
+            before_snapshot = current_plan.model_dump(mode="json")
+            review_iter = await self._criticize_plan(
+                current_plan,
+                iteration,
+                table_provenance=table_provenance,
+            )
             summary.iterations.append(review_iter)
+            iteration_trace: Dict[str, Any] = {
+                "iteration": iteration,
+                "before": before_snapshot,
+                "issues": [
+                    issue.model_dump(mode="json") for issue in review_iter.issues
+                ],
+                "changed": False,
+                "status": "reviewed",
+            }
+            evolution["iterations"].append(iteration_trace)
 
             if not review_iter.issues:
                 summary.final_status = "passed"
+                iteration_trace["status"] = "passed"
                 break
 
-            blocking_issues = [issue for issue in review_iter.issues if issue.is_blocking]
-            if not blocking_issues:
+            blocking_issues = [
+                issue
+                for issue in review_iter.issues
+                if issue.is_blocking and not is_advisory_plan_issue(issue)
+            ]
+            advisory_revision_issues = [
+                issue
+                for issue in review_iter.issues
+                if is_advisory_plan_issue(issue)
+            ]
+            revision_issues = [*blocking_issues, *advisory_revision_issues]
+            if not revision_issues:
                 summary.final_status = "pass_with_suggestions"
+                iteration_trace["status"] = "pass_with_suggestions"
                 break
 
             revised_plan = await self._optimize_plan(
                 current_plan,
-                blocking_issues,
+                revision_issues,
                 iteration,
             )
             changed = revised_plan.model_dump() != current_plan.model_dump()
             summary.iterations[-1].changed = changed
+            iteration_trace["changed"] = changed
             if not changed:
-                summary.final_status = "needs_revision"
+                summary.final_status = (
+                    "needs_revision" if blocking_issues else "pass_with_suggestions"
+                )
+                iteration_trace["status"] = "optimizer_unchanged"
                 break
             current_plan = revised_plan
+            iteration_trace["after"] = revised_plan.model_dump(mode="json")
+            iteration_trace["status"] = "changed"
         else:
-            summary.final_status = "needs_revision" if summary.has_blocking_issues else "passed"
+            latest_blocking = [
+                issue
+                for issue in summary._latest_issues()
+                if issue.is_blocking and not is_advisory_plan_issue(issue)
+            ]
+            summary.final_status = "needs_revision" if latest_blocking else "passed"
 
         if summary.final_status == "not_run":
-            summary.final_status = "needs_revision" if summary.has_blocking_issues else "passed"
+            latest_blocking = [
+                issue
+                for issue in summary._latest_issues()
+                if issue.is_blocking and not is_advisory_plan_issue(issue)
+            ]
+            summary.final_status = "needs_revision" if latest_blocking else "passed"
+        evolution["final_status"] = summary.final_status
+        evolution["final_plan"] = current_plan.model_dump(mode="json")
+        self._last_plan_evolution = evolution
         return current_plan, summary
 
     # -----------------------------------------------------------------
@@ -810,10 +1047,15 @@ class PlannerAgent(BaseAgent):
           - `review_max_iterations` (int, optional): Per-request review max rounds.
 
         - **Returns**:
-          - `PaperPlan`: Complete paragraph-level paper plan.
+        - `PaperPlan`: Complete paragraph-level paper plan.
         """
+        self._last_plan = None
+        self._last_plan_review_summary = None
+        self._last_plan_evolution = None
+
         n_figures = len(request.figures) if request.figures else 0
         n_tables = len(request.tables) if request.tables else 0
+        table_provenance = self._build_table_provenance(request.tables or [])
 
         # VLM analysis before word budget so wide-figure counts use VLM + geometry
         figure_analyses: Dict[str, Any] = {}
@@ -1182,6 +1424,7 @@ class PlannerAgent(BaseAgent):
             paper_plan,
             max_iterations=effective_review_max_iterations,
             enabled=effective_review_enabled,
+            table_provenance=table_provenance,
         )
         self._last_plan_review_summary = review_summary
         self._last_plan = paper_plan

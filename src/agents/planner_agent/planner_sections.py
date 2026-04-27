@@ -127,8 +127,8 @@ Introduction MUST follow this 4-paragraph narrative arc:
 1. Context (topic role): Establish the general research area and its importance.
 2. Gap/Limitation (evidence/analysis role): Identify limitations in prior work.
 3. Our Approach (evidence role): Introduce your method/solution.
-4. Contributions (conclusion role): Use prose framing plus presentation.mode="prose_with_list"
-   when contribution points should appear as an internal itemized list, then provide a brief roadmap.
+4. Contribution summary or roadmap (conclusion role): summarize what the paper
+   adds and connect to the remaining sections.
 """
     elif is_ai_venue:
         narrative_guidance = """
@@ -181,6 +181,10 @@ Guidelines:
 - Use presentation.mode="prose_with_list" only when selected key points inside
   the paragraph should be rendered as a LaTeX itemized list. Keep prose framing
   in key_point/supporting_points and put the itemized points in presentation.list_items.
+- When a paragraph is explicitly a contribution summary and selected contribution
+  points should be listed, use presentation.mode="prose_with_list" and make the
+  itemize block the terminal rhetorical unit. Put roadmap/closing prose before the
+  list or in a separate paragraph, not after the list.
 Output valid JSON only."""
 
     data = await llm_json_call_fn(STEP5A_SYSTEM, prompt, f"step5a_{section.section_type}")
@@ -265,10 +269,10 @@ Guidelines:
 - Each paragraph should have a single clear key_point.
 - Build on previous subsections' key_points for narrative continuity.
 - subsection_key_points will be passed to subsequent subsections as context.
-- For AI-targeted venues (CVPR, NeurIPS, ICML, ICLR, AAAI, etc.), the Introduction
-  often ends with a dedicated contribution summary paragraph (role="conclusion")
-  that uses presentation.mode="prose_with_list" for contribution points that
-  should appear as an internal LaTeX itemized list.
+- When a paragraph is explicitly a contribution summary and selected contribution
+  points should be listed, use presentation.mode="prose_with_list" and make the
+  itemize block terminal. Roadmap/closing prose belongs before the list or in a
+  separate paragraph.
 Output valid JSON only."""
 
         data = await llm_json_call_fn(STEP5B_SYSTEM, prompt, f"step5b_{section.section_type}_{i}")
