@@ -215,6 +215,124 @@ def normalize_float_placement(content: str) -> str:
     return content
 
 
+def _strip_latex_for_sentence(text: str) -> str:
+    """Return compact text suitable for prose synthesis from a LaTeX list item."""
+    text = re.sub(r"\\cite[tp]?\{[^}]*\}", "", text or "")
+    text = re.sub(r"\\ref\{([^}]*)\}", r"\1", text)
+    text = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{([^}]*)\})?", r"\1", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip(" .;:")
+
+
+def _join_items_as_sentence(items: List[str]) -> str:
+    """Join list items into one readable sentence fragment."""
+    cleaned = [_strip_latex_for_sentence(item) for item in items]
+    cleaned = [item for item in cleaned if item]
+    if not cleaned:
+        return ""
+    if len(cleaned) == 1:
+        return cleaned[0]
+    if len(cleaned) == 2:
+        return f"{cleaned[0]} and {cleaned[1]}"
+    return f"{'; '.join(cleaned[:-1])}; and {cleaned[-1]}"
+
+
+def collapse_duplicate_introduction_contributions(content: str) -> str:
+    """
+    Keep Introduction to a single contribution list.
+
+    Review rewrites can occasionally append a second complete introduction arc
+    after an already terminal contribution list. When that happens, the first
+    contribution list is kept and the duplicated tail is removed.
+    """
+    if not content or content.count(r"\begin{itemize}") < 2:
+        return content
+
+    itemize_pattern = re.compile(
+        r"\\begin\{itemize\}.*?\\end\{itemize\}",
+        flags=re.DOTALL,
+    )
+    matches = list(itemize_pattern.finditer(content))
+    if len(matches) < 2:
+        return content
+
+    contribution_signal = re.compile(
+        r"(main\s+contributions?|this\s+work\s+contributes|our\s+contributions?|"
+        r"in\s+summary,\s+this\s+work\s+contributes)",
+        flags=re.IGNORECASE,
+    )
+    first = matches[0]
+    second = matches[1]
+    first_lead = content[max(0, first.start() - 240):first.start()]
+    duplicated_tail = content[first.end():second.start()]
+    second_lead = content[max(first.end(), second.start() - 240):second.start()]
+    if (
+        contribution_signal.search(first_lead)
+        and (
+            contribution_signal.search(duplicated_tail)
+            or contribution_signal.search(second_lead)
+        )
+    ):
+        return content[:first.end()].strip()
+    return content
+
+
+def proseify_conclusion_itemize(content: str) -> str:
+    """
+    Convert itemized conclusion summaries into prose.
+
+    The standalone conclusion prompt asks for one paragraph, but plans may also
+    create a ``Conclusion`` subsection inside a body discussion section. This
+    guard prevents bullet-list conclusions in either location.
+    """
+    if not content or r"\begin{itemize}" not in content:
+        return content
+
+    itemize_pattern = re.compile(
+        r"(?P<label>(?:[^\n]*?(?:contributes?|contributions?|in summary)[^\n]*?\n)?)"
+        r"\\begin\{itemize\}(?P<body>.*?)\\end\{itemize\}",
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+
+    def replace(match: re.Match[str]) -> str:
+        items = re.findall(r"\\item\s*(.+?)(?=\\item|$)", match.group("body"), flags=re.DOTALL)
+        sentence = _join_items_as_sentence(items)
+        if not sentence:
+            return ""
+        label = re.sub(r"\s+", " ", match.group("label") or "").strip()
+        if not label:
+            return f"In summary, this work contributes {sentence}."
+        label = label.rstrip(": ")
+        if re.search(r"contributes?\s*$", label, flags=re.IGNORECASE):
+            return f"{label} {sentence}."
+        return f"{label}: {sentence}."
+
+    return itemize_pattern.sub(replace, content)
+
+
+def normalize_narrative_section_shapes(
+    generated_sections: Dict[str, str],
+) -> Dict[str, str]:
+    """
+    Enforce high-level narrative shape for generated paper prose.
+
+    This is intentionally narrow and deterministic: it fixes known structural
+    failures without rewriting scientific content.
+    """
+    normalized = dict(generated_sections)
+    for section_type, content in list(normalized.items()):
+        if section_type == "introduction":
+            content = collapse_duplicate_introduction_contributions(content)
+        if section_type == "conclusion" or re.search(
+            r"\\(?:sub)?section\{[^}]*conclusion[^}]*\}",
+            content or "",
+            flags=re.IGNORECASE,
+        ):
+            content = proseify_conclusion_itemize(content)
+        normalized[section_type] = content
+    return normalized
+
+
 def collect_typesetter_figure_ids(
     generated_sections: Dict[str, str],
     figures: Optional[List["FigureSpec"]],

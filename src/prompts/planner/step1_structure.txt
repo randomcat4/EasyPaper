@@ -29,5 +29,6 @@ IMPORTANT:
 - Choose sections appropriate for {style_guide}. Use your knowledge of venue norms.
 - Each section needs section_type (lowercase, e.g. "method", "result") and section_title.
 - For empirical studies, consider whether a dedicated Method section is needed.
-- Conclusion is optional; for Nature-style, it may be integrated into Discussion.
+- Include a dedicated "conclusion" section for full-paper outputs.
+- Do NOT merge the conclusion into Discussion or create a "Discussion and Conclusion" section.
 Output valid JSON only.

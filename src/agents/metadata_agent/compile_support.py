@@ -273,8 +273,10 @@ def normalize_compile_sections(
     deduplicate_figure_environments_fn,
 ) -> Dict[str, str]:
     from ..shared.label_registry import collect_all_labels, validate_and_fix_refs
+    from .latex_helpers import normalize_narrative_section_shapes
 
     normalized_sections = dict(generated_sections)
+    normalized_sections = normalize_narrative_section_shapes(normalized_sections)
     valid_citation_keys = extract_valid_citation_keys(references)
     total_invalid_removed = 0
 

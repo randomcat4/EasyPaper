@@ -113,6 +113,7 @@ from .planner_sections import (
     parse_paragraph_plans,
     plan_flat_paragraphs,
     plan_subsection_paragraphs,
+    sanitize_conclusion_like_subsections,
     split_into_subsections,
 )
 from .planner_references import (
@@ -126,6 +127,8 @@ from .planner_build import (
     analyze_figures,
     analyze_tables,
     build_paper_plan,
+    enforce_full_paper_plan_invariant,
+    normalize_full_paper_section_items,
 )
 
 
@@ -934,13 +937,13 @@ class PlannerAgent(BaseAgent):
         self._last_plan_evolution = None
         if not enabled or max_iterations <= 0:
             summary.final_status = "skipped"
-            return plan, summary
+            return enforce_full_paper_plan_invariant(plan), summary
 
-        current_plan = plan
+        current_plan = enforce_full_paper_plan_invariant(plan)
         evolution: Dict[str, Any] = {
             "enabled": True,
             "max_iterations": max(0, int(max_iterations)),
-            "initial": plan.model_dump(mode="json"),
+            "initial": current_plan.model_dump(mode="json"),
             "iterations": [],
             "final_status": "not_run",
         }
@@ -989,6 +992,7 @@ class PlannerAgent(BaseAgent):
                 revision_issues,
                 iteration,
             )
+            revised_plan = enforce_full_paper_plan_invariant(revised_plan)
             changed = revised_plan.model_dump() != current_plan.model_dump()
             summary.iterations[-1].changed = changed
             iteration_trace["changed"] = changed
@@ -1016,6 +1020,7 @@ class PlannerAgent(BaseAgent):
                 if issue.is_blocking and not is_advisory_plan_issue(issue)
             ]
             summary.final_status = "needs_revision" if latest_blocking else "passed"
+        current_plan = enforce_full_paper_plan_invariant(current_plan)
         evolution["final_status"] = summary.final_status
         evolution["final_plan"] = current_plan.model_dump(mode="json")
         self._last_plan_evolution = evolution
@@ -1134,7 +1139,7 @@ class PlannerAgent(BaseAgent):
         structure_rationale = structure.get("structure_rationale", "")
         abstract_focus = structure.get("abstract_focus", "")
 
-        raw_sections = structure.get("sections", [])
+        raw_sections = normalize_full_paper_section_items(structure.get("sections", []))
         section_order: List[Dict[str, Any]] = []
         for s in raw_sections:
             if isinstance(s, dict) and s.get("section_type"):
@@ -1292,7 +1297,7 @@ class PlannerAgent(BaseAgent):
         prior_sections_summary = ""
         prior_key_points = ""
 
-        for section in sections:
+        for idx, section in enumerate(sections):
             if section.section_type in ("abstract", "conclusion"):
                 continue
 
@@ -1323,6 +1328,8 @@ class PlannerAgent(BaseAgent):
                     reference_keys=reference_keys,
                     contributions=contributions,
                 )
+                section = sanitize_conclusion_like_subsections(section)
+                sections[idx] = section
                 section.sectioning_recommended = True
                 sub_summary = ", ".join(s.title for s in section.subsections)
                 total_paras_in_section = sum(

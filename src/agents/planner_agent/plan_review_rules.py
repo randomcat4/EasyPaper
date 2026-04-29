@@ -364,12 +364,74 @@ def find_contribution_terminal_list_issues(plan: PaperPlan) -> List[PlanReviewIs
     return issues
 
 
+def find_conclusion_structure_issues(plan: PaperPlan) -> List[PlanReviewIssue]:
+    """Require a standalone conclusion in current full-paper plans."""
+    sections = list(getattr(plan, "sections", []) or [])
+    if len(sections) < 3:
+        return []
+
+    issues: List[PlanReviewIssue] = []
+    has_conclusion = any(
+        _norm(getattr(section, "section_type", "")) == "conclusion"
+        for section in sections
+    )
+    if not has_conclusion:
+        issues.append(
+            PlanReviewIssue(
+                issue_id="det-missing-standalone-conclusion",
+                section_type="conclusion",
+                category="structure",
+                severity=PlanReviewSeverity.BLOCKER,
+                title="Standalone conclusion section missing",
+                description=(
+                    "The full-paper plan does not include a dedicated conclusion "
+                    "section, so synthesis can skip the conclusion entirely."
+                ),
+                recommendation=(
+                    "Add a standalone conclusion section after the body sections."
+                ),
+                expected_plan_change=(
+                    "Append a section with section_type='conclusion' and title "
+                    "'Conclusion'."
+                ),
+            )
+        )
+
+    for section in sections:
+        section_type = _norm(getattr(section, "section_type", ""))
+        title = _norm(getattr(section, "section_title", ""))
+        if section_type == "discussion" and "conclusion" in title:
+            issues.append(
+                PlanReviewIssue(
+                    issue_id="det-merged-discussion-conclusion-title",
+                    section_type="discussion",
+                    category="structure",
+                    severity=PlanReviewSeverity.MAJOR,
+                    title="Discussion title merges conclusion",
+                    description=(
+                        "The discussion section title still merges conclusion into "
+                        "discussion even though full-paper outputs require a "
+                        "standalone conclusion."
+                    ),
+                    recommendation=(
+                        "Rename the discussion section to 'Discussion' and keep "
+                        "conclusion content in the dedicated conclusion section."
+                    ),
+                    expected_plan_change=(
+                        "Set the discussion section_title to 'Discussion'."
+                    ),
+                )
+            )
+    return issues
+
+
 def deterministic_plan_review_issues(
     plan: PaperPlan,
     table_provenance: Optional[Mapping[str, Any]] = None,
 ) -> List[PlanReviewIssue]:
     """Return deterministic plan-review issues for structural plan contracts."""
     return [
+        *find_conclusion_structure_issues(plan),
         *find_contribution_terminal_list_issues(plan),
         *find_intro_table_placement_issues(plan, table_provenance=table_provenance),
     ]

@@ -56,7 +56,8 @@ IMPORTANT:
 - The mission should capture what the section must accomplish, not just describe its topic.
 - key_content should list concrete content points that the section needs to address.
 - For empirical studies, consider whether a dedicated Method section is needed.
-- Conclusion is optional; for Nature-style, it may be integrated into Discussion.
+- Include a dedicated "conclusion" section for full-paper outputs.
+- Do NOT merge the conclusion into Discussion or create a "Discussion and Conclusion" section.
 Output valid JSON only."""
 
 _STEP2_CITATION_SYSTEM_DEFAULT = """You are an expert academic citation strategist.
@@ -184,6 +185,10 @@ IMPORTANT:
   like introduction or discussion where continuous prose flow is expected.
 - Do NOT set sectioning_recommended to true for introduction or discussion
   unless the section is exceptionally long and structurally complex.
+- Do NOT create a "Conclusion" subsection inside discussion. If the paper
+  needs a conclusion, use the dedicated conclusion section only.
+- Do NOT use presentation.mode="prose_with_list" for conclusion sections or
+  conclusion-like subsections; conclusions must be concise prose paragraphs.
 - FIGURE PLACEMENT RULES:
   - Only include figures marked "DEFINE in this section" in the "figures" array.
   - For figures marked "REFERENCE ONLY", use them in paragraphs' "figures_to_reference"

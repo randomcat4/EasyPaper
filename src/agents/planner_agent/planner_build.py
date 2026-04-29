@@ -20,6 +20,121 @@ from .models import (
 from .planner_utils import normalize_code_focus, normalize_section_type_name
 
 
+def _normalize_discussion_title(section: SectionPlan) -> None:
+    if (
+        section.section_type == "discussion"
+        and "conclusion" in str(section.section_title or "").lower()
+    ):
+        section.section_title = "Discussion"
+
+
+def _base_section_type(section_type: str) -> str:
+    section_type = normalize_section_type_name(str(section_type or ""))
+    if "_" in section_type:
+        prefix, suffix = section_type.rsplit("_", 1)
+        if suffix.isdigit():
+            return normalize_section_type_name(prefix)
+    return section_type
+
+
+def _next_body_section_type(section_type: str, counts: Dict[str, int]) -> str:
+    base_type = _base_section_type(section_type)
+    counts[base_type] = counts.get(base_type, 0) + 1
+    if counts[base_type] == 1:
+        return base_type
+    return f"{base_type}_{counts[base_type]}"
+
+
+def normalize_full_paper_section_items(sections: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Enforce the current EasyPaper full-paper section invariant.
+
+    The planner can still fall back to defaults for malformed/short outlines,
+    but any LLM-provided full-paper outline must include front matter and a
+    standalone conclusion. Discussion may discuss implications, but it should
+    not own a merged conclusion title once a dedicated conclusion exists.
+    """
+    normalized: List[Dict[str, Any]] = []
+    present: set[str] = set()
+    for section in sections:
+        if not isinstance(section, dict):
+            continue
+        section_type = normalize_section_type_name(str(section.get("section_type", "")))
+        if not section_type:
+            continue
+        if section_type in {"abstract", "conclusion"} and section_type in present:
+            continue
+        item = dict(section)
+        item["section_type"] = section_type
+        if (
+            section_type == "discussion"
+            and "conclusion" in str(item.get("section_title", "")).lower()
+        ):
+            item["section_title"] = "Discussion"
+        normalized.append(item)
+        present.add(section_type)
+
+    if len(normalized) >= 3:
+        if "abstract" not in present:
+            normalized.insert(0, {"section_type": "abstract", "section_title": "Abstract"})
+            present.add("abstract")
+        if "conclusion" not in present:
+            normalized.append({"section_type": "conclusion", "section_title": "Conclusion"})
+
+    return normalized
+
+
+def enforce_full_paper_plan_invariant(plan: PaperPlan) -> PaperPlan:
+    """
+    Reapply the full-paper section invariant to a materialized PaperPlan.
+
+    Review/optimizer passes can replace the whole plan after initial structure
+    normalization, so the invariant is enforced again before a plan is returned.
+    """
+    sections = list(getattr(plan, "sections", []) or [])
+    if len(sections) < 3:
+        return plan
+
+    for section in sections:
+        _normalize_discussion_title(section)
+
+    ordered: List[SectionPlan] = []
+    conclusion: Optional[SectionPlan] = None
+    has_abstract = False
+    body_counts: Dict[str, int] = {}
+    for section in sections:
+        section_type = _base_section_type(str(section.section_type or ""))
+        if section_type == "abstract":
+            if not has_abstract:
+                section.section_type = "abstract"
+                ordered.insert(0, section)
+                has_abstract = True
+            continue
+        if section_type == "conclusion":
+            if conclusion is None:
+                section.section_type = "conclusion"
+                conclusion = section
+            continue
+        if section_type:
+            section.section_type = _next_body_section_type(section_type, body_counts)
+            ordered.append(section)
+
+    if not has_abstract:
+        abstract = SectionPlan(section_type="abstract", section_title="Abstract")
+        ordered.insert(0, abstract)
+
+    if conclusion is None:
+        conclusion = SectionPlan(section_type="conclusion", section_title="Conclusion")
+    else:
+        conclusion.section_title = conclusion.section_title or "Conclusion"
+
+    ordered.append(conclusion)
+    for order, section in enumerate(ordered):
+        section.order = order
+    plan.sections = ordered
+    return plan
+
+
 async def analyze_figures(vlm_service, logger, figures: List[Any]) -> Dict[str, Any]:
     results = {}
     if not vlm_service:
@@ -168,20 +283,26 @@ async def build_paper_plan(
     except ValueError:
         narrative_style = NarrativeStyle.TECHNICAL
 
-    llm_sections = plan_data.get("sections", [])
+    llm_sections = normalize_full_paper_section_items(plan_data.get("sections", []))
     section_map: Dict[str, Dict[str, Any]] = {}
     llm_section_order: List[str] = []
+    body_counts: Dict[str, int] = {}
     for s in llm_sections:
-        st = normalize_section_type_name(str(s.get("section_type", "")))
-        if st and st not in section_map:
-            if st != s.get("section_type"):
-                s = dict(s)
-                s["section_type"] = st
-            section_map[st] = s
-            llm_section_order.append(st)
-
-    if len(llm_section_order) >= 3 and "abstract" not in llm_section_order:
-        llm_section_order.insert(0, "abstract")
+        base_type = _base_section_type(str(s.get("section_type", "")))
+        if not base_type:
+            continue
+        st = (
+            base_type
+            if base_type in {"abstract", "conclusion"}
+            else _next_body_section_type(base_type, body_counts)
+        )
+        if st in section_map:
+            continue
+        if st != s.get("section_type"):
+            s = dict(s)
+            s["section_type"] = st
+        section_map[st] = s
+        llm_section_order.append(st)
 
     use_llm_structure = len(llm_section_order) >= 3
     section_type_order = llm_section_order if use_llm_structure else list(DEFAULT_EMPIRICAL_SECTIONS)
