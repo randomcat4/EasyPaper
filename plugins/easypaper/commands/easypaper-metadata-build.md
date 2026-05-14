@@ -11,7 +11,11 @@ Use this command when the user wants Claude to **co-author** the metadata intera
 2. After the mode is confirmed, ask for the corresponding input:
    - `cold` / `warm-start` → ask for `materials_root` (absolute path); verify it is an existing directory.
    - `refine` → ask for the existing `metadata.json` path; verify it exists.
-3. Hand off to the `interactive-metadata-build` skill — it owns the 6-phase workflow (Mode Selection → Discovery → Field Drafting → Asset Selection → References → Validate & Save → Handoff).
+3. Also ask for style and template (needed for the output metadata):
+   - `style_guide` — the target venue style (e.g. ICML, NeurIPS, ICLR, Nature, Science, PNAS). Common options: ICML, NeurIPS, ICLR, Nature, Science, PNAS. If unknown, ask the user or leave as null.
+   - `template_path` — absolute path to the LaTeX template zip file (e.g. /path/to/icml.zip). If the template zip exists in the `experiments/` directory, suggest browsing there. If unknown, leave as null.
+   These two fields will be included in the metadata JSON under `style_guide` and `template_path`.
+4. Hand off to the `interactive-metadata-build` skill — it owns the 6-phase workflow (Mode Selection → Discovery → Field Drafting → Asset Selection → References → Validate & Save → Handoff).
 4. Validate the in-memory metadata using `experiments/universal_metadata_generator/run_metadata_e2e_eval.py:build_eval` before saving. Do not write to disk if `pass_core` is `False`.
 5. Save to `<materials_root>/easypaper_metadata.json` (default) and tell the user to run `/paper-from-metadata` next.
 
