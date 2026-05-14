@@ -43,18 +43,26 @@ Run the EasyPaper end-to-end paper generation workflow with guided setup and met
      - Advanced: `figures` (with absolute file_path), `tables`, `code_repository` (with absolute path if local_dir), `output_dir` (absolute path)
    - **Path handling**: Ensure all paths are absolute - convert relative paths to absolute using `pathlib.Path.resolve()`
    - **Review and confirm**: Display summary, allow edits, save to file, get confirmation
-   - **Generate paper**: Use EasyPaper Python SDK directly. Prefer parsing metadata files as `PaperGenerationRequest`, then convert with `to_metadata()` + `to_generate_options()`.
+   - **Generate paper**: Use EasyPaper Python SDK directly. Prefer parsing metadata files as `PaperGenerationRequest`, then convert with `to_metadata()` and build `options` manually.
      ```python
+     import json
      from easypaper import EasyPaper, PaperGenerationRequest
      from pathlib import Path
-     
+
      # Config path should be absolute
      config_path = Path("configs/openrouter.yaml").resolve()
      ep = EasyPaper(config_path=str(config_path))
      # If user has metadata.json (e.g. examples/meta.json)
-     request = PaperGenerationRequest.model_validate_json_file("metadata.json")
+     request = PaperGenerationRequest.model_validate(json.loads(Path("metadata.json").read_text(encoding="utf-8")))
      metadata = request.to_metadata()
-     options = request.to_generate_options()
+     options = {
+         "compile_pdf": request.compile_pdf,
+         "enable_review": request.enable_review,
+         "enable_vlm_review": request.enable_vlm_review,
+         "max_review_iterations": request.max_review_iterations,
+         "output_dir": str(request.output_dir) if request.output_dir else None,
+         "target_pages": request.target_pages,
+     }
      result = await ep.generate(metadata, **options)
      ```
    - **Report results**: Show status, output files, absolute paths, summary.

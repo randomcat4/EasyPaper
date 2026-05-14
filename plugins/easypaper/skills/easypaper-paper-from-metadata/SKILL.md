@@ -4,7 +4,7 @@ description: Generate a full academic paper from metadata using EasyPaper Python
 
 Use this skill when the user wants to generate an academic paper from metadata. This skill handles both metadata collection and paper generation in one unified workflow.
 
-**Recommended:** Have the user prepare a `metadata.json` (see `examples/meta.json` for the full schema), then parse it as `PaperGenerationRequest` and run with `to_metadata()` + `to_generate_options()`. A file like `examples/meta.json` is fully supported.
+**Recommended:** Have the user prepare a `metadata.json` (see `examples/meta.json` for the full schema), then load it with `PaperGenerationRequest.model_validate(json.loads(...))`, extract `metadata = request.to_metadata()`, and build `options` from request fields manually. (The SDK does not have `to_generate_options()`.)
 
 ## Workflow
 
@@ -74,7 +74,7 @@ If metadata is missing or incomplete, collect all required fields interactively:
 
 10. **Compile PDF**: "Should the paper be compiled to PDF? (yes/no)" (Default: true)
 
-11. **Enable Review**: "Enable VLM-based review and iterative improvement? (yes/no)" (Default: true)
+11. **Enable VLM Review**: "Enable VLM-based figure review? (yes/no)" (Default: false)
 
 12. **Max Review Iterations**: "Maximum number of review iterations (if review is enabled):" (Default: 3)
 
@@ -160,9 +160,13 @@ Before generating:
    ```
 
 3. **Obtain SDK inputs (prefer loading from file)**:
-   - **When user has a metadata file (recommended):** Parse with `request = PaperGenerationRequest.model_validate_json_file(path)`, then:
-     - `paper_metadata = request.to_metadata()`
-     - `options = request.to_generate_options()`
+   - **When user has a metadata file (recommended):** Parse with:
+     ```python
+     import json
+     raw = json.loads(Path("metadata.json").read_text(encoding="utf-8"))
+     request = PaperGenerationRequest.model_validate(raw)
+     ```
+     Then extract `paper_metadata = request.to_metadata()` and build `options` from request fields manually (SDK does not have `to_generate_options()`).
    - Convert relative paths to absolute for `template_path`, `figures[].file_path`, `code_repository.path` (if local_dir), and `output_dir`.
    - **When metadata is from interactive collection or a dict:** Build `PaperMetaData` from collected content, and build runtime `options` for `generate()`.
    - **examples/meta.json is fully supported:** Treat it as a full `PaperGenerationRequest` example.
@@ -170,12 +174,21 @@ Before generating:
 
 4. **Generate paper**:
    ```python
+   import json
    from pathlib import Path
    from easypaper import PaperGenerationRequest
 
-   request = PaperGenerationRequest.model_validate_json_file("metadata.json")
+   request = PaperGenerationRequest.model_validate(json.loads(Path("metadata.json").read_text(encoding="utf-8")))
    paper_metadata = request.to_metadata()
-   options = request.to_generate_options()
+   # Build options manually from request fields:
+   options = {
+       "compile_pdf": request.compile_pdf,
+       "enable_review": request.enable_review,
+       "enable_vlm_review": request.enable_vlm_review,
+       "max_review_iterations": request.max_review_iterations,
+       "output_dir": str(request.output_dir) if request.output_dir else None,
+       "target_pages": request.target_pages,
+   }
 
    # Resolve output_dir to absolute if present
    if options.get("output_dir"):
@@ -248,7 +261,7 @@ The metadata should match the structure in `examples/meta.json`, but with **abso
   "target_pages": 20,
   "template_path": "/absolute/path/to/template.zip",
   "compile_pdf": true,
-  "enable_vlm_review": true,
+  "enable_vlm_review": false,
   "max_review_iterations": 3,
   "figures": [
     {
@@ -341,7 +354,7 @@ Unlike hand-written metadata (where all paths must be **absolute**), the folder 
 - **Examples**: Always provide examples when asking for input (use absolute paths in examples)
 - **Validation**: Validate each field immediately and ask for correction if invalid
 - **Path conversion**: Always convert relative paths to absolute paths immediately upon collection
-- **Reference**: Always reference `examples/meta.json` when users ask about structure (but note paths should be absolute). Treat it as a full `PaperGenerationRequest` sample and use `to_metadata()` + `to_generate_options()`.
+- **Reference**: Always reference `examples/meta.json` when users ask about structure (but note paths should be absolute). Treat it as a full `PaperGenerationRequest` sample. Use `to_metadata()` and build options manually; SDK does not have `to_generate_options()`.
 - **Final artifact selection**: Always prefer `result.pdf_path`; never assume the first PDF in output dir is final.
 - **Flexibility**: Allow users to provide metadata in different formats (paste full JSON, or answer questions)
 - **Direct import**: Use `from easypaper import EasyPaper, PaperMetaData, PaperGenerationRequest` directly - no API calls needed

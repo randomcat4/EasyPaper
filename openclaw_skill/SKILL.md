@@ -98,7 +98,9 @@ sudo dnf install poppler-utils
 
 ## Quick Start
 
-**Recommended workflow:** Prepare a `metadata.json` (see [`examples/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/meta.json)), parse it as `PaperGenerationRequest`, then run with `to_metadata()` + `to_generate_options()`.
+**Recommended workflow:** Prepare a `metadata.json` (see [`examples/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/meta.json)), load it as `PaperGenerationRequest.model_validate(json.loads(...))`, then extract `metadata = request.to_metadata()` and build `options` manually. (The SDK does not have `to_generate_options()`.)
+
+Note: `PaperGenerationRequest` does not have `model_validate_json_file()` — use `json.loads(Path(...).read_text())` first.
 
 **Typesetter behavior (SDK + Server):** PDF compilation prefers in-process Typesetter when available (SDK self-contained). If no local peer is available, EasyPaper falls back to the HTTP Typesetter endpoint (`AGENTSYS_SELF_URL`).
 
@@ -106,15 +108,23 @@ sudo dnf install poppler-utils
 
 ```python
 import asyncio
+import json
 from pathlib import Path
 from easypaper import EasyPaper, PaperGenerationRequest
 
 async def main():
     ep = EasyPaper(config_path=str(Path("configs/dev.yaml").resolve()))
-    
-    request = PaperGenerationRequest.model_validate_json_file("metadata.json")
+
+    request = PaperGenerationRequest.model_validate(json.loads(Path("metadata.json").read_text(encoding="utf-8")))
     metadata = request.to_metadata()
-    options = request.to_generate_options()
+    options = {
+        "compile_pdf": request.compile_pdf,
+        "enable_review": request.enable_review,
+        "enable_vlm_review": request.enable_vlm_review,
+        "max_review_iterations": request.max_review_iterations,
+        "output_dir": str(request.output_dir) if request.output_dir else None,
+        "target_pages": request.target_pages,
+    }
 
     result = await ep.generate(metadata, **options)
     print(f"Status: {result.status}, Words: {result.total_word_count}")
@@ -208,7 +218,7 @@ When working with EasyPaper, refer to these files in the repository:
 **Optional**:
 - `style_guide` (venue name), `target_pages`, `template_path`, `figures`, `tables`, `code_repository`, `export_prompt_traces`
 
-See [`examples/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/meta.json) and [`economist_example/metadata.json`](https://github.com/PinkGranite/EasyPaper/blob/master/economist_example/metadata.json) for full examples. Treat `examples/meta.json` as a full `PaperGenerationRequest` sample: use `request = PaperGenerationRequest.model_validate_json_file(...)`, then `request.to_metadata()` and `request.to_generate_options()` for SDK generation.
+See [`examples/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/meta.json) and [`economist_example/metadata.json`](https://github.com/PinkGranite/EasyPaper/blob/master/economist_example/metadata.json) for full examples. Treat `examples/meta.json` as a full `PaperGenerationRequest` sample: use `PaperGenerationRequest.model_validate(json.loads(Path(...).read_text()))`, then `request.to_metadata()` and build options manually.
 
 ## Final PDF Selection
 

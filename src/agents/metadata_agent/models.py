@@ -269,6 +269,8 @@ class PaperGenerationRequest(BaseModel):
     # Figures and tables (optional)
     figures: List[FigureSpec] = Field(default_factory=list)
     tables: List[TableSpec] = Field(default_factory=list)
+    # Root folder for resolving relative figure/table paths in downstream generation
+    materials_root: Optional[str] = None
     code_repository: Optional[CodeRepositorySpec] = None
     export_prompt_traces: bool = False
     
@@ -318,6 +320,7 @@ class PaperGenerationRequest(BaseModel):
             target_pages=self.target_pages,
             figures=self.figures,
             tables=self.tables,
+            materials_root=self.materials_root,
             code_repository=self.code_repository,
             export_prompt_traces=self.export_prompt_traces,
         )
@@ -362,6 +365,7 @@ class PaperGenerationResult(BaseModel):
     target_word_count: Optional[int] = None
     review_iterations: int = 0
     errors: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
     usage: Optional[Dict[str, Any]] = None
 
 

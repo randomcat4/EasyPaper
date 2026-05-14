@@ -1249,24 +1249,30 @@ class ReviewOrchestrator:
         try:
             figures_info = []
             for fig in metadata.figures:
+                file_path = getattr(fig, "file_path", None) or ""
+                if file_path and not Path(file_path).is_absolute():
+                    file_path = str((Path(metadata.materials_root or "") / file_path).resolve())
                 figures_info.append({
                     "id": fig.id,
                     "caption": fig.caption,
                     "description": fig.description,
                     "section": fig.section,
                     "wide": fig.wide,
-                    "file_path": getattr(fig, "file_path", None) or "",
+                    "file_path": file_path,
                 })
 
             tables_info = []
             for tbl in metadata.tables:
+                file_path = getattr(tbl, "file_path", None) or ""
+                if file_path and not Path(file_path).is_absolute():
+                    file_path = str((Path(metadata.materials_root or "") / file_path).resolve())
                 tables_info.append({
                     "id": tbl.id,
                     "caption": tbl.caption,
                     "description": tbl.description,
                     "section": tbl.section,
                     "wide": tbl.wide,
-                    "file_path": getattr(tbl, "file_path", None) or "",
+                    "file_path": file_path,
                     "content": getattr(tbl, "content", None) or "",
                 })
 

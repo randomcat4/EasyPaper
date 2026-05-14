@@ -14,8 +14,14 @@ Generate a paper directly from metadata using EasyPaper Python SDK.
    See `skills/paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder" for the full parameter table, cost-control, and path-handling notes.
 
 1. **Recommended**: Have the user prepare a `metadata.json` (see `examples/meta.json` for schema), then load and run:
-   - Parse request: `request = PaperGenerationRequest.model_validate_json_file("metadata.json")`
-   - Build SDK inputs: `metadata = request.to_metadata()` and `options = request.to_generate_options()`
+   - Parse request:
+     ```python
+     import json
+     from pathlib import Path
+     raw = json.loads(Path("metadata.json").read_text(encoding="utf-8"))
+     request = PaperGenerationRequest.model_validate(raw)
+     ```
+   - Build SDK inputs: `metadata = request.to_metadata()` and build `options` from request fields (SDK does not have `to_generate_options()`)
    - Generate: `result = await ep.generate(metadata, **options)`
    - Ensure all paths in the file are absolute (or convert with `Path(...).resolve()`).
 
@@ -29,7 +35,7 @@ Generate a paper directly from metadata using EasyPaper Python SDK.
 3. **The skill will**:
    - Import EasyPaper: `from easypaper import EasyPaper, PaperMetaData, PaperGenerationRequest`
    - Initialize with config: `ep = EasyPaper(config_path="...")` (config path should be absolute)
-   - Prefer loading from file via `PaperGenerationRequest.model_validate_json_file(path)`, then use `to_metadata()` + `to_generate_options()`; otherwise build or convert to `PaperMetaData` (with all paths absolute).
+   - Prefer loading from file via `PaperGenerationRequest.model_validate(json.loads(...))`, then use `to_metadata()` and build options manually; otherwise build or convert to `PaperMetaData` (with all paths absolute).
    - Generate: `result = await ep.generate(metadata, **options)`
    - PDF compile path: prefer in-process Typesetter; fallback to HTTP Typesetter endpoint if peer is unavailable.
    - Report results with absolute file paths and summary
