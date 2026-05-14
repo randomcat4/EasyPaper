@@ -150,7 +150,7 @@ class ReviewOrchestrator:
         - **Returns**:
             - `List[SectionFeedback]`: Compacted feedback list.
         """
-        if not section_feedbacks:
+        if not section_feedbacks or not isinstance(section_feedbacks, list):
             return []
 
         merged_by_key: Dict[Tuple[str, str], SectionFeedback] = {}
@@ -648,7 +648,8 @@ class ReviewOrchestrator:
             # Record review iteration in session memory
             if memory is not None:
                 section_fb_dict = {}
-                for sf in review_result.section_feedbacks:
+                section_fbs = review_result.section_feedbacks if isinstance(review_result.section_feedbacks, list) else []
+                for sf in section_fbs:
                     section_fb_dict[sf.section_type] = {
                         "action": sf.action,
                         "delta_words": sf.delta_words,

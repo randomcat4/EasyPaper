@@ -755,6 +755,11 @@ class ConflictResolver:
         - **Returns**:
             - `merged` (List[SectionFeedback]): Merged section feedback list
         """
+        if not base_feedbacks or not isinstance(base_feedbacks, list):
+            base_feedbacks = []
+        if not vlm_feedbacks or not isinstance(vlm_feedbacks, list):
+            vlm_feedbacks = []
+
         merged: Dict[str, SectionFeedback] = {fb.section_type: fb for fb in base_feedbacks}
         
         for fb in vlm_feedbacks:
@@ -814,7 +819,10 @@ class ConflictResolver:
         """
         if not revised_sections:
             return
-        
+
+        if not section_feedbacks or not isinstance(section_feedbacks, list):
+            section_feedbacks = []
+
         for sf in section_feedbacks:
             if sf.section_type in revised_sections:
                 sf.action = "ok"

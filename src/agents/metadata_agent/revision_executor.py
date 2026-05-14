@@ -434,9 +434,9 @@ class RevisionExecutor:
             - `revised_sections` (set): Section types that were revised
         """
         revised_sections: set = set()
-        if not review_result or not review_result.section_feedbacks:
+        if not review_result or not review_result.section_feedbacks or not isinstance(review_result.section_feedbacks, list):
             return revised_sections
-        
+
         for sf in review_result.section_feedbacks:
             if sf.action == "ok":
                 continue
