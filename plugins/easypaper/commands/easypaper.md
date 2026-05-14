@@ -39,7 +39,7 @@ Run the EasyPaper end-to-end paper generation workflow with guided setup and met
    - **Check for existing metadata**: Ask user if they have complete metadata file/JSON
    - **Collect metadata if needed**: If missing or incomplete, interactively collect all required fields:
      - Required: `title`, `idea_hypothesis`, `method`, `data`, `experiments`, `references`
-     - Optional: `style_guide`, `target_pages`, `template_path` (absolute path), `compile_pdf`, `enable_review`, `max_review_iterations`
+     - Optional: `style_guide`, `target_pages`, `template_path` (absolute path), `compile_pdf`, `enable_vlm_review`, `max_review_iterations`
      - Advanced: `figures` (with absolute file_path), `tables`, `code_repository` (with absolute path if local_dir), `output_dir` (absolute path)
    - **Path handling**: Ensure all paths are absolute - convert relative paths to absolute using `pathlib.Path.resolve()`
    - **Review and confirm**: Display summary, allow edits, save to file, get confirmation

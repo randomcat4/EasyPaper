@@ -1224,8 +1224,8 @@ class MetaDataAgent(ReActAgent):
             body_section_types = [s for s in body_section_types if s != "introduction"]
             for section_type in body_section_types:
                 section_plan = paper_plan.get_section(section_type) if paper_plan else None
-                section_figures = [f for f in metadata.figures if f.section == section_type or not f.section]
-                section_tables = [t for t in metadata.tables if t.section == section_type or not t.section]
+                section_figures = list(metadata.figures)
+                section_tables = list(metadata.tables)
                 update_usage_tracker_context(section=section_type)
                 try:
                     result = await self._generate_body_section(
