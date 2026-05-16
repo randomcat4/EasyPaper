@@ -183,6 +183,12 @@ def format_research_context_for_prompt(
                 ev_nodes = evidence_dag.get_evidence_for_claim(claim.node_id)
                 ev_desc_parts: List[str] = []
                 for ev in ev_nodes[:5]:
+                    node_type = str(getattr(ev, "node_type", "") or "").lower()
+                    if node_type.endswith("figure") or node_type == "figure":
+                        metadata = getattr(ev, "metadata", {}) or {}
+                        owner_section = str(metadata.get("section", "") or "")
+                        if owner_section and owner_section != section_type:
+                            continue
                     label = f"{ev.node_id}({ev.node_type.value})"
                     if ev.source_path:
                         label += f"[{ev.source_path}]"

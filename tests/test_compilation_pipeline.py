@@ -298,6 +298,7 @@ class TestTypesetterLegacyCompileEndpoint:
                 "payload": {
                     "latex_content": r"\documentclass{article}\begin{document}Hello\end{document}",
                     "template_config": {"paper_title": "Demo"},
+                    "canonical_bibtex": "@article{core2024, title={Core Paper}}",
                 },
             },
         )
@@ -307,6 +308,7 @@ class TestTypesetterLegacyCompileEndpoint:
         assert data["status"] == "ok"
         assert captured["latex_content"].startswith(r"\documentclass")
         assert captured["sections"] is None
+        assert captured["canonical_bibtex"] == "@article{core2024, title={Core Paper}}"
 
     def test_compile_latex_calls_diagnostics_on_failure(self):
         """compile_latex should call _save_diagnostics_on_failure when
@@ -349,6 +351,90 @@ class TestTypesetterLegacyCompileEndpoint:
             assert len(data["errors"]) == 1
         finally:
             shutil.rmtree(output_dir, ignore_errors=True)
+
+    @pytest.mark.asyncio
+    async def test_typesetter_writes_canonical_bibtex_before_compile(self, tmp_path: Path):
+        from src.agents.typesetter_agent.typesetter_agent import TypesetterAgent
+
+        agent = TypesetterAgent.__new__(TypesetterAgent)
+        canonical_bibtex = (
+            "@article{core2024, title={Core Paper}, author={A}, year={2024}}\n\n"
+            "@article{reserve2024, title={Reserve Paper}, author={B}, year={2024}}"
+        )
+
+        result = await agent.generate_bibtex(
+            {
+                "work_dir": str(tmp_path),
+                "references": [
+                    {"ref_id": "core2024", "bibtex": "@article{core2024, title={Core Paper}}"},
+                    {"ref_id": "reserve2024", "bibtex": "@article{reserve2024, title={Reserve Paper}}"},
+                ],
+                "canonical_bibtex": canonical_bibtex,
+                "sections": {"introduction": "No citation extraction should be needed."},
+            }
+        )
+
+        assert (tmp_path / "references.bib").read_text(encoding="utf-8") == canonical_bibtex
+        assert {entry.key for entry in result["bib_entries"]} == {"core2024", "reserve2024"}
+
+    @pytest.mark.asyncio
+    async def test_metadata_compile_passes_canonical_bibtex_to_in_process_typesetter(
+        self,
+        tmp_path: Path,
+    ):
+        from src.agents.metadata_agent.metadata_agent import MetaDataAgent
+        from src.config.schema import ModelConfig, ToolsConfig
+
+        captured = {}
+
+        class _FakeTypesetter:
+            async def run(self, **kwargs):
+                captured.update(kwargs)
+                Path(kwargs["output_dir"]).mkdir(parents=True, exist_ok=True)
+                (Path(kwargs["output_dir"]) / "main.tex").write_text(
+                    r"\title{Demo}\begin{abstract}A\end{abstract}",
+                    encoding="utf-8",
+                )
+                (Path(kwargs["output_dir"]) / "main.pdf").write_bytes(b"%PDF-1.4\n")
+                return {
+                    "compilation_result": {
+                        "success": True,
+                        "pdf_path": str(Path(kwargs["output_dir"]) / "main.pdf"),
+                        "source_path": str(kwargs["output_dir"]),
+                        "errors": [],
+                        "warnings": [],
+                        "section_errors": {},
+                    }
+                }
+
+        agent = MetaDataAgent(
+            ModelConfig(
+                model_name="stub-model",
+                api_key="stub-key",
+                base_url="http://127.0.0.1:9",
+            ),
+            tools_config=ToolsConfig(enabled=False, available_tools=[]),
+        )
+        agent._typesetter = _FakeTypesetter()
+        canonical_bibtex = "@article{core2024, title={Core Paper}, year={2024}}"
+
+        pdf_path, latex_path, errors, _ = await agent._compile_pdf(
+            generated_sections={
+                "abstract": "Abstract content.",
+                "introduction": r"Intro cites \cite{core2024}.",
+            },
+            template_path=None,
+            references=[{"ref_id": "core2024", "bibtex": canonical_bibtex}],
+            output_dir=tmp_path,
+            paper_title="Demo",
+            canonical_bibtex=canonical_bibtex,
+        )
+
+        assert errors == []
+        assert pdf_path == str(tmp_path / "main.pdf")
+        assert latex_path == str(tmp_path)
+        assert captured["canonical_bibtex"] == canonical_bibtex
+        assert (tmp_path / "references.bib").read_text(encoding="utf-8") == canonical_bibtex
 
 
 # ---------------------------------------------------------------------------

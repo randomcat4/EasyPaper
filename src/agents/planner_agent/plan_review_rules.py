@@ -75,6 +75,51 @@ _INTRO_SUITABLE_TABLE_TERMS = (
     "variables",
 )
 
+_RESULT_FIGURE_TERMS = (
+    "ablation",
+    "accuracy",
+    "auc",
+    "benchmark",
+    "chart",
+    "comparison",
+    "curve",
+    "data visualization",
+    "experiment",
+    "experimental",
+    "f1",
+    "metric",
+    "performance",
+    "plot",
+    "precision",
+    "recall",
+    "result",
+    "score",
+    "zero shot",
+)
+
+_NON_RESULT_FIGURE_TERMS = (
+    "architecture",
+    "conceptual",
+    "conceptual framework",
+    "framework",
+    "info figure",
+    "infograph",
+    "pipeline",
+    "protocol",
+    "system",
+    "taxonomy",
+    "workflow",
+)
+
+_NON_RESULT_FIGURE_ROLES = (
+    "architecture",
+    "conceptual_framework",
+    "info_figure",
+    "pipeline",
+    "protocol",
+    "taxonomy",
+)
+
 
 def _norm(value: Any) -> str:
     text = str(value or "").strip().lower()
@@ -96,6 +141,16 @@ def is_intro_like_section(section_type: str) -> bool:
     """Return whether a section should be treated as introduction-like."""
     normalized = _norm(section_type).replace(" ", "_")
     return normalized == "introduction" or normalized.startswith("introduction_")
+
+
+def is_related_work_like_section(section_type: str) -> bool:
+    normalized = _norm(section_type).replace(" ", "_")
+    return normalized == "related_work" or normalized.startswith("related_work_")
+
+
+def is_method_like_section(section_type: str) -> bool:
+    normalized = _norm(section_type).replace(" ", "_")
+    return normalized in {"method", "methodology"} or normalized.startswith(("method_", "methodology_"))
 
 
 def is_contribution_summary_paragraph_for_section(
@@ -162,6 +217,15 @@ def _table_snapshot(table_id: str, provenance: Optional[Mapping[str, Any]]) -> M
     return item if isinstance(item, Mapping) else {}
 
 
+def _figure_snapshot(figure_id: str, provenance: Optional[Mapping[str, Any]]) -> Mapping[str, Any]:
+    if not provenance:
+        return {}
+    item = provenance.get(figure_id, {})
+    if hasattr(item, "model_dump"):
+        return item.model_dump()
+    return item if isinstance(item, Mapping) else {}
+
+
 def _object_snapshot(item: Any) -> Mapping[str, Any]:
     if not item:
         return {}
@@ -172,6 +236,7 @@ def _object_snapshot(item: Any) -> Mapping[str, Any]:
     snapshot: Dict[str, Any] = {}
     for key in (
         "id",
+        "figure_id",
         "table_id",
         "caption",
         "description",
@@ -184,6 +249,9 @@ def _object_snapshot(item: Any) -> Mapping[str, Any]:
         "position_hint",
         "suggested_section",
         "caption_guidance",
+        "supplementation_rationale",
+        "target_type",
+        "generated_by",
     ):
         if hasattr(item, key):
             snapshot[key] = getattr(item, key)
@@ -242,6 +310,64 @@ def classify_intro_table_semantics(
         return "result_like"
     if _contains_any(blob, _INTRO_SUITABLE_TABLE_TERMS):
         return "intro_suitable"
+    return "unknown"
+
+
+def classify_figure_semantics(
+    figure_id: str,
+    placement: Optional[Any] = None,
+    figure_provenance: Optional[Mapping[str, Any]] = None,
+    figure_info: Optional[Any] = None,
+    figure_analysis: Optional[Any] = None,
+) -> str:
+    """Classify figure semantics for deterministic placement review."""
+    placement_data = _object_snapshot(placement)
+    source_data = _figure_snapshot(figure_id, figure_provenance)
+    info_data = _object_snapshot(figure_info)
+    analysis_data = _object_snapshot(figure_analysis)
+    blob = _text_blob(
+        figure_id,
+        *_semantic_values(
+            placement_data,
+            ("figure_id", "semantic_role", "message", "position_hint", "caption_guidance"),
+        ),
+        *_semantic_values(
+            source_data,
+            (
+                "id",
+                "caption",
+                "description",
+                "section",
+                "semantic_role",
+                "supplementation_rationale",
+                "target_type",
+                "generated_by",
+            ),
+        ),
+        *_semantic_values(
+            info_data,
+            (
+                "id",
+                "caption",
+                "description",
+                "section",
+                "semantic_role",
+                "supplementation_rationale",
+                "target_type",
+            ),
+        ),
+        *_semantic_values(
+            analysis_data,
+            ("semantic_role", "message", "suggested_section", "caption_guidance"),
+        ),
+    )
+    role = _norm(source_data.get("semantic_role", "") or info_data.get("semantic_role", ""))
+    if role in {_norm(item) for item in _NON_RESULT_FIGURE_ROLES}:
+        return "non_result_visual"
+    if _contains_any(blob, _RESULT_FIGURE_TERMS):
+        return "result_like"
+    if _contains_any(blob, _NON_RESULT_FIGURE_TERMS):
+        return "non_result_visual"
     return "unknown"
 
 
@@ -311,6 +437,94 @@ def find_intro_table_placement_issues(
             if issue and issue.issue_id not in seen:
                 seen.add(issue.issue_id)
                 issues.append(issue)
+
+    return issues
+
+
+def find_figure_placement_issues(
+    plan: PaperPlan,
+    figure_provenance: Optional[Mapping[str, Any]] = None,
+) -> List[PlanReviewIssue]:
+    """Find misplaced result-like figures and unused figure assignments."""
+    issues: List[PlanReviewIssue] = []
+    seen: Set[str] = set()
+
+    for section in getattr(plan, "sections", []) or []:
+        section_type = getattr(section, "section_type", "")
+        planned_refs: Set[str] = set(getattr(section, "figures_to_reference", []) or [])
+        for paragraph in _flatten_section_paragraphs(section):
+            planned_refs.update(getattr(paragraph, "figures_to_reference", []) or [])
+            for usage in getattr(paragraph, "figure_usages", []) or []:
+                figure_id = str(getattr(usage, "figure_id", "") or "")
+                if figure_id:
+                    planned_refs.add(figure_id)
+
+        for placement in getattr(section, "figures", []) or []:
+            figure_id = getattr(placement, "figure_id", "") or ""
+            if not figure_id:
+                continue
+            classification = classify_figure_semantics(
+                figure_id,
+                placement=placement,
+                figure_provenance=figure_provenance,
+            )
+            if (
+                classification == "result_like"
+                and (
+                    is_intro_like_section(section_type)
+                    or is_related_work_like_section(section_type)
+                    or is_method_like_section(section_type)
+                )
+            ):
+                issue = PlanReviewIssue(
+                    issue_id=f"det-misplaced-result-figure-{section_type}-{figure_id}",
+                    section_type=section_type,
+                    category="figure_placement",
+                    severity=PlanReviewSeverity.MAJOR,
+                    title="Result-like figure planned in a non-result section",
+                    description=(
+                        f"Section '{section_type}' defines figure '{figure_id}', "
+                        "whose metadata looks like empirical results, performance, "
+                        "benchmark, or ablation evidence."
+                    ),
+                    recommendation=(
+                        "Move result-like figure definitions to result, evaluation, "
+                        "experiment, analysis, or discussion sections. Early sections "
+                        "may reference later-defined results only when the narrative "
+                        "explicitly justifies that preview."
+                    ),
+                    expected_plan_change=(
+                        f"Remove figure '{figure_id}' from section '{section_type}' "
+                        "or replace it with a non-result conceptual/pipeline visual."
+                    ),
+                )
+                if issue.issue_id not in seen:
+                    seen.add(issue.issue_id)
+                    issues.append(issue)
+
+            if figure_id not in planned_refs:
+                issue = PlanReviewIssue(
+                    issue_id=f"det-unused-assigned-figure-{section_type}-{figure_id}",
+                    section_type=section_type,
+                    category="figure_usage",
+                    severity=PlanReviewSeverity.MAJOR,
+                    title="Assigned figure lacks paragraph-level usage",
+                    description=(
+                        f"Figure '{figure_id}' is defined in section '{section_type}' "
+                        "but no paragraph declares figures_to_reference or figure_usages for it."
+                    ),
+                    recommendation=(
+                        "Attach the figure to a paragraph-level usage contract so the "
+                        "writer has a concrete place and purpose for referencing it."
+                    ),
+                    expected_plan_change=(
+                        f"Add '{figure_id}' to an appropriate paragraph's "
+                        "figures_to_reference/figure_usages or remove the assignment."
+                    ),
+                )
+                if issue.issue_id not in seen:
+                    seen.add(issue.issue_id)
+                    issues.append(issue)
 
     return issues
 
@@ -428,10 +642,12 @@ def find_conclusion_structure_issues(plan: PaperPlan) -> List[PlanReviewIssue]:
 def deterministic_plan_review_issues(
     plan: PaperPlan,
     table_provenance: Optional[Mapping[str, Any]] = None,
+    figure_provenance: Optional[Mapping[str, Any]] = None,
 ) -> List[PlanReviewIssue]:
     """Return deterministic plan-review issues for structural plan contracts."""
     return [
         *find_conclusion_structure_issues(plan),
         *find_contribution_terminal_list_issues(plan),
         *find_intro_table_placement_issues(plan, table_provenance=table_provenance),
+        *find_figure_placement_issues(plan, figure_provenance=figure_provenance),
     ]

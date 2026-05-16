@@ -5,10 +5,16 @@ from __future__ import annotations
 
 import asyncio
 import random
+import math
 from typing import Any, Dict, List, Optional
 
 from ..shared.reference_assignment import claim_matrix_refs_for_section
 from ..shared.tools.paper_search import PaperSearchTool
+from .planner_query_policy import (
+    extract_concept_anchors,
+    passes_query_quality_gate,
+    query_tokens as _query_tokens,
+)
 
 
 UTILITY_LITERATURE_TRIGGERS: List[tuple[str, str]] = [
@@ -22,6 +28,121 @@ UTILITY_LITERATURE_TRIGGERS: List[tuple[str, str]] = [
     ("rouge", "ROUGE Lin summarization evaluation"),
     ("coco dataset", "COCO dataset Lin Microsoft common objects"),
 ]
+
+
+def _has_auditable_abstract(paper: Dict[str, Any]) -> bool:
+    return bool(str(paper.get("title") or "").strip()) and bool(
+        str(paper.get("abstract") or "").strip()
+    )
+
+
+def _passes_query_quality_gate(query: str, title: str, concept_anchors: List[str]) -> bool:
+    return passes_query_quality_gate(
+        query,
+        title=title,
+        concept_anchors=concept_anchors,
+    )
+
+
+def _extract_concept_anchors(core_analysis: Any, title: str, idea_hypothesis: str) -> List[str]:
+    blobs = [title or "", idea_hypothesis or ""]
+    for attr in ("shared_gaps", "research_lineage", "positioning_statement"):
+        value = getattr(core_analysis, attr, "")
+        if isinstance(value, list):
+            blobs.extend(str(item) for item in value[:6])
+        else:
+            blobs.append(str(value or ""))
+    for item in getattr(core_analysis, "items", None) or []:
+        if isinstance(item, dict):
+            blobs.extend([str(item.get("title", "")), str(item.get("gap", ""))])
+        else:
+            blobs.extend([str(getattr(item, "title", "")), str(getattr(item, "gap", ""))])
+    anchors = extract_concept_anchors(*blobs)
+    if len(anchors) < 4:
+        title_terms = [token for token in _query_tokens(title) if token not in {"llm", "based"}]
+        anchors.extend(title_terms[:4])
+    return list(dict.fromkeys(anchors))
+
+
+def _build_landscape_queries(core_analysis: Any, title: str, idea_hypothesis: str) -> List[str]:
+    anchors = _extract_concept_anchors(core_analysis, title, idea_hypothesis)
+    templates = [
+        "{a} literature review",
+        "{a} measurement experiments",
+        "{a} cognitive bias agents",
+        "{a} large language models evaluation",
+    ]
+    queries: List[str] = []
+    for anchor in anchors:
+        for template in templates:
+            query = template.format(a=anchor)
+            if _passes_query_quality_gate(query, title, anchors):
+                queries.append(query)
+    return list(dict.fromkeys(queries))
+
+
+def _build_section_fallback_queries(
+    *,
+    section_type: str,
+    key_points: List[str],
+    title: str,
+    max_queries: int,
+) -> List[str]:
+    anchors = extract_concept_anchors(" ".join(key_points), title)
+    if not anchors:
+        anchors = [
+            token
+            for point in key_points[:4]
+            for token in _query_tokens(point)
+            if len(token) >= 4
+        ][:6]
+
+    templates_by_section: Dict[str, List[str]] = {
+        "introduction": [
+            "{a} large language models social simulation",
+            "{a} psychological experiments large language models",
+            "{a} cognitive bias evaluation llm agents",
+        ],
+        "related_work": [
+            "{a} literature review large language models",
+            "{a} prior work psychological experiments",
+            "{a} social simulation generative agents",
+            "{a} cognitive bias machine psychology",
+        ],
+        "method": [
+            "{a} measurement methodology large language models",
+            "{a} experimental paradigm cognitive psychology",
+            "{a} log probabilities surprisal response latency",
+        ],
+        "result": [
+            "{a} empirical evaluation large language models",
+            "{a} benchmark results cognitive bias",
+        ],
+        "discussion": [
+            "{a} limitations social simulation large language models",
+            "{a} implications cognitive bias llm agents",
+            "{a} reliability validity psychological simulation",
+        ],
+    }
+    templates = templates_by_section.get(
+        section_type,
+        [
+            "{a} large language models evaluation",
+            "{a} empirical study cognitive bias",
+        ],
+    )
+
+    queries: List[str] = []
+    for anchor in anchors[:8]:
+        for template in templates:
+            query = template.format(a=anchor)
+            if _passes_query_quality_gate(query, title, anchors):
+                normalized = " ".join(query.split()).strip()
+                if normalized not in queries:
+                    queries.append(normalized)
+            if len(queries) >= max_queries:
+                return queries
+    return queries
 
 
 def _build_search_tool(cfg: Dict[str, Any]) -> PaperSearchTool:
@@ -52,39 +173,10 @@ async def discover_landscape_references(
     per_round = max(3, int(cfg.get("search_results_per_round", 5)))
     delay_sec = max(0.5, float(cfg.get("planner_inter_round_delay_sec", 1.5)))
 
-    queries: List[str] = []
-    seen_q: set[str] = set()
-
-    def _add(q: str) -> None:
-        qq = " ".join(str(q).split()).strip()
-        if len(qq) < 8 or qq in seen_q:
-            return
-        seen_q.add(qq)
-        queries.append(qq)
-
-    _add(title)
-    _add(f"{title} {idea_hypothesis[:220]}")
-
-    gaps = getattr(core_analysis, "shared_gaps", None) or []
-    if isinstance(gaps, list):
-        for gap in gaps[:5]:
-            if isinstance(gap, str):
-                _add(f"{title} {gap[:180]}")
-
-    lineage = getattr(core_analysis, "research_lineage", "") or ""
-    if isinstance(lineage, str) and lineage.strip():
-        _add(f"{title} {lineage[:200]}")
-
-    pos = getattr(core_analysis, "positioning_statement", "") or ""
-    if isinstance(pos, str) and pos.strip():
-        _add(f"{title} {pos[:200]}")
-
-    items = getattr(core_analysis, "items", None) or []
-    if items:
-        for item in items[:4]:
-            item_title = getattr(item, "title", "") if not isinstance(item, dict) else item.get("title", "")
-            if item_title:
-                _add(f"{title} related work {item_title[:120]}")
+    queries = _build_landscape_queries(core_analysis, title, idea_hypothesis)
+    if not queries:
+        logger.info("planner.landscape_reference_discovery skipped=no_quality_queries")
+        return []
 
     discovered: List[Dict[str, Any]] = []
     seen_keys: set[str] = set()
@@ -111,6 +203,13 @@ async def discover_landscape_references(
                             "venue": paper.get("venue", ""),
                             "citation_count": paper.get("citation_count"),
                             "source": "landscape_discovery",
+                            "validation": {
+                                "status": "unvetted",
+                                "exportable": False,
+                                "reason": "Landscape search result; available for planning context only.",
+                                "provenance": "landscape_discovery",
+                                "support_tags": [],
+                            },
                         }
                     )
         except Exception as exc:
@@ -180,6 +279,13 @@ async def discover_utility_references(
                             "venue": paper.get("venue", ""),
                             "citation_count": paper.get("citation_count"),
                             "source": "utility_discovery",
+                            "validation": {
+                                "status": "unvetted",
+                                "exportable": False,
+                                "reason": "Utility discovery result; requires planner relevance validation before citation.",
+                                "provenance": "utility_discovery",
+                                "support_tags": [section.section_type],
+                            },
                         }
                     )
                     break
@@ -206,10 +312,13 @@ async def discover_references(
     cfg = paper_search_config or {}
     tool = _build_search_tool(cfg)
 
-    results_per_round = cfg.get("search_results_per_round", 5)
-    max_queries_per_section = cfg.get("planner_max_queries_per_section", 5)
+    results_per_round = max(1, int(cfg.get("search_results_per_round", 5)))
+    max_queries_per_section = max(1, int(cfg.get("planner_max_queries_per_section", 5)))
     inter_round_delay = cfg.get("planner_inter_round_delay_sec", 1.5)
     min_target_papers = cfg.get("planner_min_target_papers_per_section", 3)
+    require_abstract_for_citation = bool(
+        cfg.get("planner_require_abstract_for_citation", True)
+    )
 
     section_queries: Dict[str, List[str]] = {}
     section_targets: Dict[str, int] = {}
@@ -260,30 +369,54 @@ async def discover_references(
             existing_ref_keys,
             plan.title,
         )
-        if queries:
-            section_queries[section.section_type] = queries[:max_queries_per_section]
-            planner_budget = section.citation_budget if isinstance(section.citation_budget, dict) else {}
-            planner_target = planner_budget.get("target_refs")
-            if planner_target is not None:
-                try:
-                    section_targets[section.section_type] = max(1, int(planner_target))
-                except Exception:
-                    section_targets[section.section_type] = topdown_targets.get(
-                        section.section_type,
-                        min_target_papers,
-                    )
-            else:
+        concept_anchors = section.get_key_points()[:6]
+        gated_queries = [
+            query
+            for query in (queries or [])
+            if _passes_query_quality_gate(query, plan.title, concept_anchors)
+        ]
+        planner_budget = section.citation_budget if isinstance(section.citation_budget, dict) else {}
+        planner_target = planner_budget.get("target_refs")
+        if planner_target is not None:
+            try:
+                section_targets[section.section_type] = max(1, int(planner_target))
+            except Exception:
                 section_targets[section.section_type] = topdown_targets.get(
                     section.section_type,
                     min_target_papers,
                 )
+        else:
+            section_targets[section.section_type] = topdown_targets.get(
+                section.section_type,
+                min_target_papers,
+            )
+        target_for_query_count = section_targets.get(section.section_type, min_target_papers)
+        dynamic_max_queries = max(
+            max_queries_per_section,
+            min(10, math.ceil(max(1, target_for_query_count) / max(1, results_per_round))),
+        )
+        fallback_queries = _build_section_fallback_queries(
+            section_type=section.section_type,
+            key_points=key_points,
+            title=plan.title,
+            max_queries=dynamic_max_queries,
+        )
+        combined_queries = list(dict.fromkeys(gated_queries + fallback_queries))
+        if not combined_queries:
+            logger.info("planner.search_queries_rejected section=%s", section.section_type)
+            continue
+        section_queries[section.section_type] = combined_queries[:dynamic_max_queries]
 
     discovered: Dict[str, List[Dict[str, Any]]] = {}
-    seen_keys: set[str] = set(existing_ref_keys)
 
     for section_type, queries in section_queries.items():
         section_papers: List[Dict[str, Any]] = []
+        section_seen_keys: set[str] = set()
         target_count = section_targets.get(section_type, 3)
+        per_query_results = max(
+            results_per_round,
+            min(10, math.ceil(max(1, target_count * 2) / max(1, len(queries)))),
+        )
         round_num = 0
 
         while round_num < len(queries):
@@ -292,7 +425,7 @@ async def discover_references(
                 jitter = random.uniform(0, 0.4)
                 await asyncio.sleep(max(0.0, inter_round_delay + jitter))
             try:
-                result = await tool.execute(query=query, max_results=results_per_round)
+                result = await tool.execute(query=query, max_results=per_query_results)
                 if not result.success:
                     round_num += 1
                     continue
@@ -300,8 +433,8 @@ async def discover_references(
                 for paper in papers:
                     bkey = paper.get("bibtex_key", "")
                     bibtex = paper.get("bibtex", "")
-                    if bkey and bibtex and bkey not in seen_keys:
-                        seen_keys.add(bkey)
+                    if bkey and bibtex and bkey not in section_seen_keys:
+                        section_seen_keys.add(bkey)
                         section_papers.append(
                             {
                                 "ref_id": bkey,
@@ -341,8 +474,19 @@ async def discover_references(
                 paper_title=plan.title,
             )
             filtered_count = len(filtered_papers)
+            auditable_papers = [
+                paper
+                for paper in filtered_papers
+                if not require_abstract_for_citation or _has_auditable_abstract(paper)
+            ]
+            if filtered_papers and not auditable_papers:
+                logger.info(
+                    "planner.discovered_refs_rejected_no_abstract section=%s count=%d",
+                    section_type,
+                    len(filtered_papers),
+                )
             filtered_sorted = sorted(
-                filtered_papers,
+                auditable_papers,
                 key=lambda p: (
                     float(p.get("relevance_score") or 0.0),
                     int(p.get("citation_count") or 0),
@@ -353,6 +497,18 @@ async def discover_references(
             selected_papers = filtered_sorted[:target_count] if target_count > 0 else filtered_sorted
 
             if selected_papers:
+                for paper in selected_papers:
+                    paper["source"] = "planner_discovery"
+                    paper["validation"] = {
+                        "status": "vetted",
+                        "exportable": True,
+                        "reason": (
+                            f"Selected by planner relevance filter for {section_type}; "
+                            f"score={paper.get('relevance_score', 'unknown')}."
+                        ),
+                        "provenance": "planner_discovery.relevance_filter",
+                        "support_tags": [section_type],
+                    }
                 discovered[section_type] = selected_papers
                 logger.info(
                     "planner.discovered_refs section=%s target=%d raw=%d filtered=%d selected=%d",
@@ -427,7 +583,12 @@ def assign_references(
             }
             continue
 
-        discovered_for_section = discovered.get(section.section_type, [])
+        discovered_for_section = [
+            paper
+            for paper in discovered.get(section.section_type, [])
+            if (paper.get("validation") or {}).get("status") == "vetted"
+            and (paper.get("validation") or {}).get("exportable") is True
+        ]
         discovered_ranked = rank_references_for_section_fn(discovered_for_section)
         planner_hint_refs = [ref for ref in section.get_all_references() if ref]
         claim_refs = claim_matrix_refs_for_section(research_context, section.section_type)

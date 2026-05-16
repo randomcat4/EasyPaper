@@ -117,7 +117,8 @@ class TestReferencePoolSerialization:
         data = pool.to_dict()
         restored = ReferencePool.from_dict(data)
         assert "smith2024" in restored.valid_citation_keys
-        assert "jones2023" in restored.valid_citation_keys
+        assert "jones2023" in restored.known_keys
+        assert "jones2023" not in restored.valid_citation_keys
         assert len(restored.get_all_refs()) == 2
 
     def test_from_dict_integration_with_plan_result(self):
@@ -133,7 +134,8 @@ class TestReferencePoolSerialization:
         )
         pool = ReferencePool.from_dict(pr.ref_pool_snapshot)
         assert "a2024" in pool.valid_citation_keys
-        assert "b2023" in pool.valid_citation_keys
+        assert "b2023" in pool.known_keys
+        assert "b2023" not in pool.valid_citation_keys
 
 
 # ============================================================================
@@ -242,7 +244,8 @@ class TestExecuteGenerationReconstruction:
         pool = ReferencePool.from_dict(snapshot)
         assert len(pool.get_all_refs()) == 2
         assert "a" in pool.valid_citation_keys
-        assert "b" in pool.valid_citation_keys
+        assert "b" in pool.known_keys
+        assert "b" not in pool.valid_citation_keys
 
     def test_evidence_dag_reconstruction(self):
         """EvidenceDAG should be correctly reconstructed from serialized dict."""
@@ -297,10 +300,12 @@ class TestRequestToMetadata:
             references=["@article{ref1}"],
             target_pages=10,
             style_guide="ICML",
+            enable_figure_supplementation=True,
         )
         metadata = request.to_metadata()
         assert metadata.title == "Test Paper"
         assert metadata.idea_hypothesis == "We propose X"
         assert metadata.target_pages == 10
         assert metadata.style_guide == "ICML"
+        assert metadata.enable_figure_supplementation is True
         assert len(metadata.references) == 1

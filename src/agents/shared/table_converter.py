@@ -17,6 +17,8 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any, TYPE_CHECKING, Tuple
 
+from .asset_paths import resolve_asset_path
+
 if TYPE_CHECKING:
     from ..metadata_agent.models import TableSpec
 
@@ -1353,6 +1355,7 @@ def compile_table_preview_documents(
 def _read_table_content(
     table: "TableSpec",
     base_path: Optional[str] = None,
+    fallback_base_path: Optional[str] = None,
 ) -> Optional[str]:
     """
     Read raw table content from file_path or inline content.
@@ -1363,10 +1366,12 @@ def _read_table_content(
         - `str`: Raw table content, or None.
     """
     if table.file_path:
-        if base_path and not os.path.isabs(table.file_path):
-            file_path = os.path.join(base_path, table.file_path)
-        else:
-            file_path = table.file_path
+        resolved = resolve_asset_path(
+            table.file_path,
+            materials_root=base_path,
+            fallback_base=fallback_base_path,
+        )
+        file_path = resolved.resolved_path or table.file_path
 
         try:
             if os.path.exists(file_path):
@@ -1376,7 +1381,9 @@ def _read_table_content(
                 return content
             else:
                 logger.warning(
-                    "table_converter.file_not_found path=%s", file_path,
+                    "table_converter.file_not_found path=%s candidates=%s",
+                    file_path,
+                    resolved.candidates,
                 )
                 if table.content:
                     logger.info(
@@ -1417,6 +1424,7 @@ async def convert_table_to_latex(
     llm_client: Any,
     model_name: str,
     base_path: Optional[str] = None,
+    fallback_base_path: Optional[str] = None,
     column_format: str = "double",
 ) -> Optional[str]:
     """
@@ -1442,7 +1450,7 @@ async def convert_table_to_latex(
         )
         return None
 
-    content = _read_table_content(table, base_path)
+    content = _read_table_content(table, base_path, fallback_base_path)
     if not content:
         logger.warning("table_converter.no_content id=%s", table.id)
         return None
@@ -1523,6 +1531,7 @@ async def convert_tables(
     llm_client: Any,
     model_name: str,
     base_path: Optional[str] = None,
+    fallback_base_path: Optional[str] = None,
     column_format: str = "double",
 ) -> dict:
     """
@@ -1544,6 +1553,7 @@ async def convert_tables(
             llm_client=llm_client,
             model_name=model_name,
             base_path=base_path,
+            fallback_base_path=fallback_base_path,
             column_format=column_format,
         )
         if latex:

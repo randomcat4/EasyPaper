@@ -494,9 +494,15 @@ class VLMReviewAgent(BaseAgent):
                 last_fill = last_content.fill_percentage / 100
                 expand_target = int((1 - last_fill) * words_per_page * 0.9)
         
+        blocking_layout_issues = [
+            issue for issue in issues
+            if self._is_blocking_layout_issue(issue)
+        ]
+        needs_layout_repair = bool(blocking_layout_issues)
+
         # Determine if passed
         has_critical = any(i.severity == IssueSeverity.CRITICAL for i in issues)
-        passed = not overflow_detected and not has_critical
+        passed = not overflow_detected and not has_critical and not needs_layout_repair
         
         # Generate summary
         summary = self._generate_summary(
@@ -515,6 +521,8 @@ class VLMReviewAgent(BaseAgent):
             overflow_pages=overflow_pages,
             underfill_detected=underfill_detected,
             issues=issues,
+            needs_layout_repair=needs_layout_repair,
+            blocking_layout_issues=blocking_layout_issues,
             page_analyses=page_analyses,
             section_recommendations=section_recommendations,
             summary=summary,
@@ -525,6 +533,30 @@ class VLMReviewAgent(BaseAgent):
         )
         
         return {"result": result}
+
+    def _is_blocking_layout_issue(self, issue: LayoutIssue) -> bool:
+        description = (issue.description or "").lower()
+        if issue.issue_type in {IssueType.MARGIN_VIOLATION, IssueType.EQUATION_OVERFLOW}:
+            return issue.severity in {IssueSeverity.HIGH, IssueSeverity.CRITICAL}
+        if issue.issue_type in {IssueType.BAD_FIGURE, IssueType.BAD_TABLE, IssueType.BAD_BREAK}:
+            blocking_terms = (
+                "overlap",
+                "occlusion",
+                "occlude",
+                "cover",
+                "covered",
+                "collision",
+                "collide",
+                "margin overflow",
+                "outside margin",
+                "beyond margin",
+                "text over",
+                "caption over",
+            )
+            return issue.severity in {IssueSeverity.HIGH, IssueSeverity.CRITICAL} and any(
+                term in description for term in blocking_terms
+            )
+        return False
     
     # =========================================================================
     # Helper Methods

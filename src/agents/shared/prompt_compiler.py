@@ -655,7 +655,7 @@ def _format_figure_placement_guidance(section_plan: Any, figures: List[Any]) -> 
         wide = fp.is_wide
 
         env_name = "figure*" if wide else "figure"
-        width = "\\\\textwidth" if wide else "0.9\\\\linewidth"
+        width = "0.92\\\\textwidth" if wide else "0.82\\\\linewidth"
 
         parts.append(f"- **{fig_id}**: {caption}")
         if desc:
@@ -669,7 +669,7 @@ def _format_figure_placement_guidance(section_plan: Any, figures: List[Any]) -> 
         parts.append(f"  Position: {fp.position_hint} in the section")
         parts.append(f"  **Required LaTeX:**")
         parts.append(f"  ```latex")
-        parts.append(f"  \\\\begin{{{env_name}}}[htbp]")
+        parts.append(f"  \\\\begin{{{env_name}}}[tbp]")
         parts.append(f"  \\\\centering")
         parts.append(f"  \\\\includegraphics[width={width}]{{{fig_id}}}")
         parts.append(f"  \\\\caption{{{caption}}}\\\\label{{{fig_id}}}")
@@ -1015,7 +1015,6 @@ The Introduction is the LEADER section that:
                 )
             citation_budget = getattr(section_plan, "citation_budget", {}) if section_plan else {}
             budget_selected_refs = getattr(section_plan, "budget_selected_refs", []) if section_plan else []
-            budget_reserve_refs = getattr(section_plan, "budget_reserve_refs", []) if section_plan else []
             if citation_budget and citation_budget.get("enabled"):
                 prompt += (
                     "\n\n## Citation Budget Guidance\n"
@@ -1026,12 +1025,6 @@ The Introduction is the LEADER section that:
                     prompt += (
                         "- Budget-selected keys (use these first):\n"
                         + ", ".join(budget_selected_refs[:10])
-                        + "\n"
-                    )
-                if budget_reserve_refs:
-                    prompt += (
-                        "- Reserve keys (only if needed for strong claim support):\n"
-                        + ", ".join(budget_reserve_refs[:8])
                         + "\n"
                     )
 
@@ -1237,7 +1230,6 @@ def compile_body_section_prompt(
                 )
             citation_budget = getattr(section_plan, "citation_budget", {}) if section_plan else {}
             budget_selected_refs = getattr(section_plan, "budget_selected_refs", []) if section_plan else []
-            budget_reserve_refs = getattr(section_plan, "budget_reserve_refs", []) if section_plan else []
             if citation_budget and citation_budget.get("enabled"):
                 prompt += (
                     "\n\n## Citation Budget Guidance\n"
@@ -1248,12 +1240,6 @@ def compile_body_section_prompt(
                     prompt += (
                         "- Budget-selected keys (use these first):\n"
                         + ", ".join(budget_selected_refs[:12])
-                        + "\n"
-                    )
-                if budget_reserve_refs:
-                    prompt += (
-                        "- Reserve keys (only if needed for strong claim support):\n"
-                        + ", ".join(budget_reserve_refs[:10])
                         + "\n"
                     )
 

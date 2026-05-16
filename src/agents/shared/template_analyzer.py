@@ -266,7 +266,7 @@ class TemplateAnalyzer:
 
         packages = PreambleParser.extract_packages(preamble)
         doc_class, _ = PreambleParser.extract_document_class(preamble)
-        column_format = PreambleParser.detect_column_format(preamble)
+        column_format = PreambleParser.detect_column_format(preamble_or_full_tex)
         citation_style = PreambleParser.detect_citation_style(preamble)
         custom_envs = PreambleParser.extract_custom_environments(preamble)
         custom_cmds = PreambleParser.extract_custom_commands(preamble)

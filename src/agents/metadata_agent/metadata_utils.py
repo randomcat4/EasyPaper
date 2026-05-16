@@ -7,6 +7,8 @@ import os
 import re
 from typing import Any, Dict, List
 
+from ..shared.asset_paths import format_resolution_error, resolve_asset_path
+
 
 def merge_usage_reports(plan_report: dict, gen_report: dict) -> dict:
     """
@@ -93,19 +95,17 @@ def validate_file_paths(metadata: "PaperMetaData") -> List[str]:
         if fig.auto_generate:
             continue
         if fig.file_path:
-            resolved_path = fig.file_path if os.path.isabs(fig.file_path) else os.path.join(base_path, fig.file_path)
-            resolved_path = os.path.normpath(resolved_path)
-            if not os.path.exists(resolved_path):
-                errors.append(f"Figure file not found: {fig.file_path} (resolved: {resolved_path})")
+            resolved = resolve_asset_path(fig.file_path, materials_root=base_path)
+            if not resolved.exists:
+                errors.append(format_resolution_error("Figure", fig.file_path, resolved))
 
     for tbl in metadata.tables:
         if tbl.auto_generate:
             continue
         if tbl.file_path:
-            resolved_path = tbl.file_path if os.path.isabs(tbl.file_path) else os.path.join(base_path, tbl.file_path)
-            resolved_path = os.path.normpath(resolved_path)
-            if not os.path.exists(resolved_path):
-                errors.append(f"Table file not found: {tbl.file_path} (resolved: {resolved_path})")
+            resolved = resolve_asset_path(tbl.file_path, materials_root=base_path)
+            if not resolved.exists:
+                errors.append(format_resolution_error("Table", tbl.file_path, resolved))
         elif not tbl.content and not tbl.auto_generate:
             errors.append(f"Table {tbl.id} has no file_path or content")
 
@@ -114,13 +114,17 @@ def validate_file_paths(metadata: "PaperMetaData") -> List[str]:
 
 def convert_figures_for_latex(metadata: "PaperMetaData") -> int:
     """
-    Convert figure files to LaTeX-compatible formats (PDF preferred, then PNG).
+    Convert figure files to staged LaTeX-compatible formats (PDF preferred, then PNG).
+
+    The source ``file_path`` remains the figure identity. Converted artifacts are
+    written under a designated EasyPaper staging directory and tracked separately.
     """
     from PIL import Image as PILImage
 
     latex_ok = {".pdf", ".png", ".jpg", ".jpeg", ".eps"}
     converted = 0
     base_path = getattr(metadata, "materials_root", None) or os.getcwd()
+    derived_dir = os.path.join(base_path, ".easypaper", "derived_figures")
 
     for fig in metadata.figures:
         if fig.auto_generate or not fig.file_path:
@@ -133,21 +137,23 @@ def convert_figures_for_latex(metadata: "PaperMetaData") -> int:
         if ext in latex_ok:
             continue
 
-        pdf_path = os.path.splitext(resolved)[0] + ".pdf"
+        os.makedirs(derived_dir, exist_ok=True)
+        safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(getattr(fig, "id", "") or os.path.basename(resolved)))
+        pdf_path = os.path.join(derived_dir, f"{safe_stem}.pdf")
         try:
             img = PILImage.open(resolved)
             if img.mode in ("RGBA", "P"):
                 img = img.convert("RGB")
             img.save(pdf_path, "PDF")
-            fig.file_path = pdf_path if os.path.isabs(fig.file_path) else os.path.relpath(pdf_path, base_path)
+            fig.derived_file_path = pdf_path if os.path.isabs(fig.file_path) else os.path.relpath(pdf_path, base_path)
             converted += 1
             print(f"[MetaDataAgent] Converted figure {fig.id}: {ext} -> .pdf")
         except Exception as exc:
-            png_path = os.path.splitext(resolved)[0] + ".png"
+            png_path = os.path.join(derived_dir, f"{safe_stem}.png")
             try:
                 img = PILImage.open(resolved)
                 img.save(png_path, "PNG")
-                fig.file_path = png_path if os.path.isabs(fig.file_path) else os.path.relpath(png_path, base_path)
+                fig.derived_file_path = png_path if os.path.isabs(fig.file_path) else os.path.relpath(png_path, base_path)
                 converted += 1
                 print(f"[MetaDataAgent] Converted figure {fig.id}: {ext} -> .png")
             except Exception as png_exc:

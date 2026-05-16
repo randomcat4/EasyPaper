@@ -108,6 +108,7 @@ class ArtifactExporter:
         plan_review_summary: Optional[Dict[str, Any]] = None,
         plan_evolution: Optional[Dict[str, Any]] = None,
         evidence_dag: Optional["EvidenceDAG"] = None,
+        figure_supplementation_trace: Optional[Dict[str, Any]] = None,
     ) -> None:
         planning_dir = paper_dir / "analysis" / "planning"
         planning_dir.mkdir(parents=True, exist_ok=True)
@@ -124,6 +125,11 @@ class ArtifactExporter:
             cls.write_json_file(
                 planning_dir / "evidence_dag.json",
                 evidence_dag.to_serializable(),
+            )
+        if figure_supplementation_trace is not None:
+            cls.write_json_file(
+                planning_dir / "figure_supplementation.json",
+                figure_supplementation_trace,
             )
 
     @classmethod
@@ -241,6 +247,8 @@ class ArtifactExporter:
         citation_budget_usage: List[Dict[str, Any]],
         paper_plan: Optional["PaperPlan"],
         generated_sections: Dict[str, str],
+        citation_audit: Optional[Dict[str, Any]] = None,
+        citation_audit_markdown: Optional[str] = None,
     ) -> None:
         cls.ensure_export_directories(paper_dir)
 
@@ -262,6 +270,25 @@ class ArtifactExporter:
         cls.write_json_file(
             paper_dir / "analysis" / "citations" / "citation_budget_usage.json",
             citations_payload,
+        )
+        audit_payload = dict(citation_audit or {})
+        if not audit_payload:
+            audit_payload = {"status": "not_run", "records": [], "unresolved_findings": []}
+        cls.write_json_file(
+            paper_dir / "analysis" / "citations" / "citation_grounding_audit.json",
+            audit_payload,
+        )
+        cls.write_text_file(
+            paper_dir / "analysis" / "citations" / "citation_grounding_audit.md",
+            citation_audit_markdown or "# Citation Grounding Audit\n\nStatus: not_run\n",
+        )
+        repair_attempts = audit_payload.get("repair_attempts", [])
+        cls.write_json_file(
+            paper_dir / "analysis" / "citations" / "citation_repair_attempts.json",
+            {
+                "status": "ok" if repair_attempts else "empty",
+                "repair_attempts": repair_attempts,
+            },
         )
 
         structure_payload = cls.build_structure_summary(
@@ -326,6 +353,7 @@ class ArtifactExporter:
         *,
         paper_title: str,
         errors: List[str],
+        warnings: Optional[List[str]] = None,
         review_iterations: int,
         pdf_path: Optional[str],
         total_words: int,
@@ -367,9 +395,12 @@ class ArtifactExporter:
             .isoformat()
             .replace("+00:00", "Z"),
             "paper_title": paper_title,
+            "warnings": list(warnings or []),
             "run": {
                 "error_count": len(errors),
                 "errors_preview": list(errors[:10]),
+                "warning_count": len(warnings or []),
+                "warnings_preview": list((warnings or [])[:10]),
                 "review_iterations": review_iterations,
                 "pdf_path": pdf_path,
                 "total_words": total_words,

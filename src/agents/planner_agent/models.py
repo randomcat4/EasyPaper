@@ -495,6 +495,12 @@ class FigureInfo(BaseModel):
     section: str = ""
     wide: bool = False
     file_path: str = ""
+    semantic_role: str = ""
+    supplementation_rationale: str = ""
+    supplemental: bool = False
+    generated_by: str = ""
+    target_type: str = ""
+    support_signals: List[str] = Field(default_factory=list)
 
 
 class TableInfo(BaseModel):

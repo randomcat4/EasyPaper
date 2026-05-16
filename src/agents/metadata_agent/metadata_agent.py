@@ -106,6 +106,7 @@ from ..reviewer_agent.models import (
 )
 from .models import FigureSpec, TableSpec
 from .figure_generation import preprocess_generated_figures
+from .figure_supplementation import analyze_figure_supplementation_need
 from .orchestrator import ReviewOrchestrator
 from .revision_executor import RevisionExecutor
 from .conflict_resolver import ConflictResolver
@@ -116,13 +117,20 @@ from .latex_helpers import (
     collect_figure_paths,
     collect_typesetter_figure_ids,
     deduplicate_figure_environments,
+    detect_contextless_figure_pages,
+    enforce_figure_placement,
     enforce_table_placement,
     escape_latex,
     extract_valid_citation_keys,
     fix_latex_references,
     generate_bib_file,
     normalize_float_placement,
+    repair_float_markers,
+    repair_hardcoded_figure_references,
+    repair_non_owner_figure_references,
     strip_code_path_references,
+    validate_assigned_figure_labels_and_refs,
+    validate_figure_layout_contract,
     validate_and_fix_citations,
     validate_main_tex_structure,
 )
@@ -138,6 +146,10 @@ from .compile_support import (
 from .assembly_helper import (
     assemble_paper,
     validate_and_merge_new_references,
+)
+from .citation_grounding import (
+    CitationGroundingCoordinator,
+    sync_sections_results_and_memory,
 )
 from .metadata_utils import (
     convert_figures_for_latex,
@@ -286,6 +298,7 @@ class MetaDataAgent(ReActAgent):
         self._resolver = ConflictResolver(self)
         self._overflow = OverflowManager()
         self._artifacts = ArtifactExporter()
+        self._citation_grounding = CitationGroundingCoordinator()
         self._reporting = ReportingHelper(
             citation_validator=self._validate_and_fix_citations,
             paragraph_splitter=self._executor._split_section_paragraphs,
@@ -323,7 +336,10 @@ class MetaDataAgent(ReActAgent):
     _extract_valid_citation_keys = staticmethod(extract_valid_citation_keys)
     _validate_and_fix_citations = staticmethod(validate_and_fix_citations)
     _deduplicate_figure_environments = staticmethod(deduplicate_figure_environments)
+    _detect_contextless_figure_pages = staticmethod(detect_contextless_figure_pages)
+    _enforce_figure_placement = staticmethod(enforce_figure_placement)
     _enforce_table_placement = staticmethod(enforce_table_placement)
+    _repair_hardcoded_figure_references = staticmethod(repair_hardcoded_figure_references)
     _strip_code_path_references = staticmethod(strip_code_path_references)
     _normalize_float_placement = staticmethod(normalize_float_placement)
     _collect_typesetter_figure_ids = staticmethod(collect_typesetter_figure_ids)
@@ -448,6 +464,8 @@ class MetaDataAgent(ReActAgent):
         await emitter.generation_started(title=metadata.title, target_pages=target_pages)
 
         errors: List[str] = []
+        warnings: List[str] = []
+        figure_supplementation_trace: Optional[Dict[str, Any]] = None
         paper_plan: Optional[PaperPlan] = None
         research_context: Optional[Dict[str, Any]] = None
         code_context: Optional[Dict[str, Any]] = None
@@ -749,6 +767,8 @@ class MetaDataAgent(ReActAgent):
                                 paper.get("ref_id", ""),
                                 paper.get("bibtex", ""),
                                 source="landscape_discovery",
+                                validation=paper.get("validation"),
+                                metadata=paper,
                             )
                     except Exception as e:
                         print(f"[MetaDataAgent] Warning: Landscape discovery failed: {e}")
@@ -772,6 +792,60 @@ class MetaDataAgent(ReActAgent):
                         research_context = _rc_model.to_research_context_dict()
                     except Exception as e:
                         print(f"[MetaDataAgent] Warning: Research context build failed: {e}")
+
+                if getattr(metadata, "enable_figure_supplementation", False):
+                    print("[MetaDataAgent] Phase 0-fig: Evaluating figure supplementation...")
+                    supplemental_figures: List[FigureSpec] = []
+                    try:
+                        supplemental_figures, figure_supplementation_trace = (
+                            analyze_figure_supplementation_need(
+                                metadata,
+                                research_context=research_context,
+                                code_context=code_context,
+                            )
+                        )
+                        if supplemental_figures:
+                            metadata.figures.extend(supplemental_figures)
+                            openrouter_api_key = getattr(getattr(self, "client", None), "_client", None)
+                            openrouter_api_key = getattr(openrouter_api_key, "api_key", None)
+                            await preprocess_generated_figures(
+                                metadata,
+                                output_dir=output_dir,
+                                results_dir=self.results_dir,
+                                openrouter_api_key=openrouter_api_key,
+                            )
+                            validation_errors = self._validate_file_paths(metadata)
+                            if validation_errors:
+                                raise ValueError("; ".join(validation_errors))
+                            n_converted = self._convert_figures_for_latex(metadata)
+                            if n_converted:
+                                print(
+                                    f"[MetaDataAgent] Converted {n_converted} supplemented figure(s)"
+                                )
+                            figure_supplementation_trace["generated_count"] = len(
+                                supplemental_figures
+                            )
+                    except Exception as e:
+                        supplemental_ids = {
+                            fig.id for fig in supplemental_figures
+                        }
+                        if supplemental_ids:
+                            metadata.figures = [
+                                fig for fig in metadata.figures
+                                if fig.id not in supplemental_ids
+                            ]
+                        msg = f"Figure supplementation skipped after generation failure: {e}"
+                        print(f"[MetaDataAgent] Warning: {msg}")
+                        warnings.append(msg)
+                        if figure_supplementation_trace is None:
+                            figure_supplementation_trace = {
+                                "enabled": True,
+                                "status": "failed",
+                                "warnings": [msg],
+                            }
+                        else:
+                            figure_supplementation_trace["status"] = "failed"
+                            figure_supplementation_trace.setdefault("warnings", []).append(msg)
 
                 paper_plan = await self._orchestrator._create_paper_plan(
                     metadata=metadata, target_pages=target_pages,
@@ -802,6 +876,7 @@ class MetaDataAgent(ReActAgent):
                         self._artifacts.export_plan_artifacts(
                             paper_dir=paper_dir,
                             paper_plan=paper_plan,
+                            figure_supplementation_trace=figure_supplementation_trace,
                         )
 
                     plan_review_obj = None
@@ -824,19 +899,26 @@ class MetaDataAgent(ReActAgent):
                                 paper_dir=paper_dir,
                                 plan_review_summary=plan_review_summary,
                                 plan_evolution=plan_evolution,
+                                figure_supplementation_trace=figure_supplementation_trace,
                             )
 
                     # Phase 0b: Reference discovery
                     print("[MetaDataAgent] Phase 0b: Discovering references...")
                     discovered = await self._planner.discover_references(
                         plan=paper_plan,
-                        existing_ref_keys=list(ref_pool.valid_citation_keys),
+                        existing_ref_keys=list(ref_pool.known_keys),
                         paper_search_config=search_cfg,
                     )
                     disc_count = 0
                     for sec_type, papers in discovered.items():
                         for paper in papers:
-                            if ref_pool.add_discovered(paper["ref_id"], paper["bibtex"], source="planner_discovery"):
+                            if ref_pool.add_discovered(
+                                paper["ref_id"],
+                                paper["bibtex"],
+                                source="planner_discovery",
+                                validation=paper.get("validation"),
+                                metadata=paper,
+                            ):
                                 disc_count += 1
                     if disc_count:
                         print(f"[MetaDataAgent] Discovered {disc_count} new references")
@@ -845,7 +927,7 @@ class MetaDataAgent(ReActAgent):
                     try:
                         utility_refs = await self._planner.discover_utility_references(
                             plan=paper_plan,
-                            existing_ref_keys=list(ref_pool.valid_citation_keys),
+                            existing_ref_keys=list(ref_pool.known_keys),
                             paper_search_config=search_cfg,
                         )
                         util_added = 0
@@ -855,6 +937,8 @@ class MetaDataAgent(ReActAgent):
                                     paper.get("ref_id", ""),
                                     paper.get("bibtex", ""),
                                     source="utility_discovery",
+                                    validation=paper.get("validation"),
+                                    metadata=paper,
                                 ):
                                     discovered.setdefault(sec_type, []).append(paper)
                                     util_added += 1
@@ -875,8 +959,7 @@ class MetaDataAgent(ReActAgent):
                     self._planner.assign_references(
                         plan=paper_plan,
                         discovered=discovered,
-                        core_ref_keys=list(ref_pool.valid_citation_keys
-                                           - {p["ref_id"] for papers in discovered.values() for p in papers}),
+                        core_ref_keys=[ref["ref_id"] for ref in ref_pool.core_refs if ref.get("ref_id")],
                         paper_search_config=search_cfg,
                         research_context=research_context,
                     )
@@ -929,6 +1012,7 @@ class MetaDataAgent(ReActAgent):
                         self._artifacts.export_plan_artifacts(
                             paper_dir=paper_dir,
                             evidence_dag=evidence_dag,
+                            figure_supplementation_trace=figure_supplementation_trace,
                         )
                 except Exception as e:
                     print(f"[MetaDataAgent] Warning: Evidence DAG construction failed: {e}")
@@ -975,10 +1059,14 @@ class MetaDataAgent(ReActAgent):
             if metadata.tables:
                 print(f"[MetaDataAgent] Phase 0.5: Converting {len(metadata.tables)} tables...")
                 await emitter.phase_start(Phase.TABLE_CONVERSION, f"Converting {len(metadata.tables)} tables to LaTeX")
-                base_path = str(paper_dir.parent) if (save_output and paper_dir) else None
+                base_path = getattr(metadata, "materials_root", None) or (
+                    str(paper_dir.parent) if (save_output and paper_dir) else None
+                )
+                fallback_base_path = str(paper_dir.parent) if (save_output and paper_dir) else None
                 converted_tables = await convert_tables(
                     tables=metadata.tables, llm_client=self.client,
                     model_name=self.model_name, base_path=base_path,
+                    fallback_base_path=fallback_base_path,
                 )
 
             return PlanResult(
@@ -991,6 +1079,7 @@ class MetaDataAgent(ReActAgent):
                 converted_tables=converted_tables,
                 metadata_input=metadata.model_dump(),
                 errors=errors,
+                warnings=warnings,
                 template_path=template_path,
                 target_pages=target_pages,
                 exemplar_analysis=exemplar_analysis_dict,
@@ -998,6 +1087,7 @@ class MetaDataAgent(ReActAgent):
                 paper_dir=paper_dir_str,
                 plan_review=plan_review_summary,
                 plan_review_iterations=plan_review_iterations,
+                figure_supplementation_trace=figure_supplementation_trace,
             )
 
         except Exception as e:
@@ -1006,10 +1096,12 @@ class MetaDataAgent(ReActAgent):
             return PlanResult(
                 paper_plan={}, metadata_input=metadata.model_dump(),
                 errors=[str(e)], ref_pool_snapshot=ref_pool.to_dict(),
+                warnings=warnings,
                 template_path=template_path, target_pages=target_pages,
                 artifacts_prefix=artifacts_prefix, paper_dir=paper_dir_str,
                 plan_review=plan_review_summary,
                 plan_review_iterations=plan_review_iterations,
+                figure_supplementation_trace=figure_supplementation_trace,
             )
         finally:
             # Docling temp file cleanup
@@ -1076,6 +1168,7 @@ class MetaDataAgent(ReActAgent):
         code_context = plan_result.code_context
         code_summary_markdown = plan_result.code_summary_markdown
         errors = list(plan_result.errors)
+        generation_warnings = list(plan_result.warnings)
 
         # Analyze template for Writer constraints
         template_guide: Optional[TemplateWriterGuide] = None
@@ -1133,7 +1226,11 @@ class MetaDataAgent(ReActAgent):
         prompt_traces: List[Dict[str, Any]] = []
         citation_budget_usage: List[Dict[str, Any]] = []
         pdf_path: Optional[str] = None
-        parsed_refs = ref_pool.get_all_refs()
+        parsed_refs = ref_pool.exportable_refs()
+        citation_audit_payload: Optional[Dict[str, Any]] = None
+        citation_audit_markdown: Optional[str] = None
+        citation_audit_path: Optional[str] = None
+        citation_warnings: List[str] = []
 
         memory = SessionMemory()
         memory.log(
@@ -1192,9 +1289,7 @@ class MetaDataAgent(ReActAgent):
                     word_count=intro_result.word_count, phase=Phase.INTRODUCTION,
                 )
                 if intro_plan:
-                    intro_valid_keys = list(dict.fromkeys(
-                        list(intro_plan.assigned_refs or []) + list(intro_plan.budget_reserve_refs or [])
-                    ))
+                    intro_valid_keys = list(ref_pool.citable_keys("introduction"))
                     intro_budget_usage = self._reporting.collect_section_citation_budget_usage(
                         section_type="introduction", content=intro_result.latex_content,
                         section_plan=intro_plan, writer_valid_keys=intro_valid_keys,
@@ -1254,9 +1349,7 @@ class MetaDataAgent(ReActAgent):
                         word_count=result.word_count, phase=Phase.BODY_SECTIONS,
                     )
                     if section_plan:
-                        section_valid_keys = list(dict.fromkeys(
-                            list(section_plan.assigned_refs or []) + list(section_plan.budget_reserve_refs or [])
-                        ))
+                        section_valid_keys = list(ref_pool.citable_keys(section_type))
                         section_budget_usage = self._reporting.collect_section_citation_budget_usage(
                             section_type=section_type, content=result.latex_content,
                             section_plan=section_plan, writer_valid_keys=section_valid_keys,
@@ -1318,27 +1411,144 @@ class MetaDataAgent(ReActAgent):
             update_usage_tracker_context(agent="ReviewerAgent", phase="review")
             if enable_review:
                 await emitter.phase_start(Phase.REVIEW_LOOP, "Starting review loop")
-            (
-                generated_sections, sections_results,
-                review_iterations, target_word_count, pdf_path, orchestration_errors,
-            ) = await self._orchestrator._run_review_orchestration(
+            orchestration_result = await self._orchestrator._run_review_orchestration(
                 generated_sections=generated_sections, sections_results=sections_results,
-                metadata=metadata, parsed_refs=ref_pool.get_all_refs(),
+                metadata=metadata, parsed_refs=ref_pool.exportable_refs(),
                 paper_plan=paper_plan, template_path=template_path,
                 figures_source_dir=figures_source_dir, converted_tables=converted_tables,
                 max_review_iterations=max_review_iterations, enable_review=enable_review,
                 compile_pdf=compile_pdf, enable_vlm_review=enable_vlm_review,
                 target_pages=target_pages, paper_dir=paper_dir,
-                memory=memory, evidence_dag=evidence_dag,
+                memory=memory, evidence_dag=evidence_dag, template_guide=template_guide,
             )
+            generated_sections = orchestration_result.generated_sections
+            sections_results = orchestration_result.sections_results
+            review_iterations = orchestration_result.review_iterations
+            target_word_count = orchestration_result.target_word_count
+            pdf_path = orchestration_result.final_pdf_path
+            orchestration_errors = orchestration_result.errors
             if orchestration_errors:
                 errors.extend(orchestration_errors)
+            if orchestration_result.warnings:
+                generation_warnings.extend(orchestration_result.warnings)
             if enable_review:
                 await emitter.phase_complete(Phase.REVIEW_LOOP, f"Review completed ({review_iterations} iterations)")
 
             if paper_plan:
+                generated_sections = self._ensure_figures_defined(
+                    generated_sections,
+                    paper_plan,
+                    metadata.figures,
+                    template_guide=template_guide,
+                )
+                generated_sections, figure_repair_errors = self._repair_hardcoded_figure_references(
+                    generated_sections,
+                    paper_plan,
+                )
+                generated_sections, float_marker_errors = repair_float_markers(
+                    generated_sections,
+                    paper_plan,
+                )
+                generated_sections, non_owner_figure_errors = repair_non_owner_figure_references(
+                    generated_sections,
+                    paper_plan,
+                )
+                figure_repair_errors.extend(float_marker_errors)
+                figure_repair_errors.extend(non_owner_figure_errors)
+                if figure_repair_errors:
+                    errors.extend(figure_repair_errors)
+                figure_contract_errors = validate_assigned_figure_labels_and_refs(
+                    generated_sections,
+                    paper_plan,
+                    metadata.figures,
+                )
+                figure_contract_errors.extend(
+                    validate_figure_layout_contract(
+                        generated_sections,
+                        paper_plan,
+                        metadata.figures,
+                        template_guide=template_guide,
+                    )
+                )
+                if figure_contract_errors:
+                    errors.extend(figure_contract_errors)
+
+            figure_page_warnings = self._detect_contextless_figure_pages(
+                pdf_path=pdf_path,
+                latex_dir=str(Path(pdf_path).parent) if pdf_path else None,
+                figure_ids=[fig.id for fig in (metadata.figures or []) if getattr(fig, "id", None)],
+            )
+            if figure_page_warnings:
+                generation_warnings.extend(figure_page_warnings)
+
+            citation_audit = self._citation_grounding.run(
+                ref_pool=ref_pool,
+                generated_sections=generated_sections,
+                sections_results=sections_results,
+                paper_plan=paper_plan,
+                plan_review=plan_result.plan_review,
+                plan_review_iterations=plan_result.plan_review_iterations,
+                citation_budget_usage=citation_budget_usage,
+                memory=memory,
+                paper_dir=paper_dir,
+            )
+            citation_audit_payload = citation_audit.to_dict()
+            citation_audit_markdown = citation_audit.to_markdown()
+            if paper_dir:
+                citation_audit_path = str(
+                    paper_dir / "analysis" / "citations" / "citation_grounding_audit.json"
+                )
+            if citation_audit.unresolved_findings:
+                citation_warnings.append(
+                    f"Citation grounding audit has {len(citation_audit.unresolved_findings)} unresolved finding(s)."
+                )
+
+            parsed_refs = ref_pool.exportable_refs()
+            canonical_references_bibtex = ref_pool.to_bibtex()
+
+            if compile_pdf and paper_dir and not pdf_path:
+                final_dir = paper_dir / f"iteration_{review_iterations:02d}_final"
+                final_dir.mkdir(parents=True, exist_ok=True)
+                figure_base_path = getattr(metadata, "materials_root", None) or os.getcwd()
+                figure_paths = self._collect_figure_paths(metadata.figures, base_path=figure_base_path)
+                final_pdf, _, final_errors, _ = await self._compile_pdf(
+                    generated_sections=generated_sections,
+                    template_path=template_path,
+                    references=parsed_refs,
+                    output_dir=final_dir,
+                    paper_title=metadata.title,
+                    figures_source_dir=figures_source_dir,
+                    figure_paths=figure_paths,
+                    converted_tables=converted_tables,
+                    paper_plan=paper_plan,
+                    figures=metadata.figures,
+                    metadata_tables=metadata.tables,
+                    template_guide=template_guide,
+                    canonical_bibtex=canonical_references_bibtex,
+                )
+                sync_sections_results_and_memory(
+                    generated_sections=generated_sections,
+                    sections_results=sections_results,
+                    memory=memory,
+                )
+                if final_errors:
+                    errors.extend(final_errors)
+                if final_pdf:
+                    pdf_path = final_pdf
+                citation_audit.compile_bib_snapshots.append(
+                    {
+                        "path": str(final_dir / "references.bib"),
+                        "canonical": False,
+                        "relationship": "compile_snapshot_of_root_references_bib",
+                    }
+                )
+                citation_audit_payload = citation_audit.to_dict()
+                citation_audit_markdown = citation_audit.to_markdown()
+
+            if paper_plan:
                 citation_budget_usage = self._reporting.rebuild_citation_budget_usage_from_final_sections(
                     paper_plan=paper_plan, generated_sections=generated_sections,
+                    valid_citation_keys=ref_pool.valid_citation_keys,
                 )
 
             # Assemble Paper
@@ -1346,7 +1556,7 @@ class MetaDataAgent(ReActAgent):
             print("[MetaDataAgent] Assembling paper...")
             latex_content = self._assemble_paper(
                 title=metadata.title, sections=generated_sections,
-                references=ref_pool.get_all_refs(),
+                references=ref_pool.exportable_refs(),
                 valid_citation_keys=ref_pool.valid_citation_keys,
             )
             total_words = sum(r.word_count for r in sections_results if r.word_count)
@@ -1359,7 +1569,7 @@ class MetaDataAgent(ReActAgent):
                 self._artifacts.export_generation_core_artifacts(
                     paper_dir=paper_dir,
                     latex_content=latex_content,
-                    references_bibtex=ref_pool.to_bibtex(),
+                    references_bibtex=canonical_references_bibtex,
                     metadata=metadata.model_dump(),
                 )
                 self._artifacts.export_analysis_artifacts(
@@ -1371,6 +1581,8 @@ class MetaDataAgent(ReActAgent):
                     citation_budget_usage=citation_budget_usage,
                     paper_plan=paper_plan,
                     generated_sections=generated_sections,
+                    citation_audit=citation_audit_payload,
+                    citation_audit_markdown=citation_audit_markdown,
                 )
                 self._artifacts.export_trace_artifacts(
                     paper_dir=paper_dir,
@@ -1386,6 +1598,7 @@ class MetaDataAgent(ReActAgent):
                     paper_dir,
                     paper_title=metadata.title,
                     errors=list(errors),
+                    warnings=[*generation_warnings, *citation_warnings],
                     review_iterations=review_iterations,
                     pdf_path=pdf_path,
                     total_words=total_words,
@@ -1398,6 +1611,9 @@ class MetaDataAgent(ReActAgent):
                 output_path=output_path, pdf_path=pdf_path,
                 total_word_count=total_words, target_word_count=target_word_count,
                 review_iterations=review_iterations, errors=errors,
+                warnings=[*generation_warnings, *citation_warnings],
+                citation_audit=citation_audit_payload,
+                citation_audit_path=citation_audit_path,
                 usage=usage_tracker.to_dict(),
             )
             await emitter.completed(
@@ -1881,6 +2097,7 @@ class MetaDataAgent(ReActAgent):
         figures: Optional[List[FigureSpec]] = None,
         metadata_tables: Optional[List[TableSpec]] = None,
         template_guide: Optional[TemplateWriterGuide] = None,
+        canonical_bibtex: Optional[str] = None,
     ) -> Tuple[Optional[str], Optional[str], List[str], Dict[str, List[str]]]:
         """
         Compile PDF using Typesetter Agent (multi-file mode).
@@ -1912,6 +2129,7 @@ class MetaDataAgent(ReActAgent):
             return None, None, ["missing_or_empty_paper_title"], {}
 
         try:
+            canonical_sections = generated_sections
             # Dynamic: read section order and titles from the plan
             if paper_plan:
                 section_order = paper_plan.get_compile_section_order()
@@ -1932,14 +2150,53 @@ class MetaDataAgent(ReActAgent):
                     section_order.append(st)
                 if st not in section_titles:
                     section_titles[st] = st.replace("_", " ").title()
-            # Ensure assigned floats exist before cross-section \ref{} cleanup.
-            # Otherwise planned refs look undefined and get stripped before
-            # direct injection can use them as placement anchors.
+            detected_column_format = "single"
+            if template_guide and template_guide.column_format:
+                detected_column_format = template_guide.column_format
+            elif template_path:
+                try:
+                    tg = TemplateAnalyzer.analyze_zip(template_path)
+                    detected_column_format = tg.column_format or "single"
+                except Exception:
+                    pass
             if paper_plan and figures:
+                generated_sections, figure_repair_errors = self._repair_hardcoded_figure_references(
+                    generated_sections,
+                    paper_plan,
+                )
+                generated_sections, float_marker_errors = repair_float_markers(
+                    generated_sections,
+                    paper_plan,
+                )
+                generated_sections, non_owner_figure_errors = repair_non_owner_figure_references(
+                    generated_sections,
+                    paper_plan,
+                )
+                figure_repair_errors.extend(float_marker_errors)
+                figure_repair_errors.extend(non_owner_figure_errors)
+                if figure_repair_errors:
+                    save_compile_error_log(output_dir, figure_repair_errors)
+                    return None, None, figure_repair_errors, {}
+                figure_assignments: Dict[str, str] = {}
+                for sec in paper_plan.sections:
+                    for fdef in getattr(sec, "figures", []) or []:
+                        label = getattr(fdef, "figure_id", None)
+                        if label:
+                            figure_assignments[label] = sec.section_type
+                if figure_assignments:
+                    generated_sections = self._enforce_figure_placement(
+                        generated_sections,
+                        figure_assignments,
+                    )
+                # Ensure assigned floats exist before cross-section \ref{} cleanup.
+                # Otherwise planned refs look undefined and get stripped before
+                # direct injection can use them as placement anchors.
                 generated_sections = self._ensure_figures_defined(
                     generated_sections=generated_sections,
                     paper_plan=paper_plan,
                     figures=figures,
+                    template_guide=template_guide,
+                    column_format=detected_column_format,
                 )
 
             # Enforce table placement according to planner assignments
@@ -1982,20 +2239,23 @@ class MetaDataAgent(ReActAgent):
             )
 
             from ..typesetter_agent.models import TemplateConfig
-            detected_column_format = "single"
-            if template_guide and template_guide.column_format:
-                detected_column_format = template_guide.column_format
-            elif template_path:
-                try:
-                    tg = TemplateAnalyzer.analyze_zip(template_path)
-                    detected_column_format = tg.column_format or "single"
-                except Exception:
-                    pass
             ts_template_config = TemplateConfig(
                 paper_title=paper_title,
                 paper_authors="EasyPaper",
                 column_format=detected_column_format,
             )
+
+            if paper_plan and figures:
+                figure_layout_errors = validate_figure_layout_contract(
+                    generated_sections,
+                    paper_plan,
+                    figures,
+                    template_guide=template_guide,
+                    column_format=detected_column_format,
+                )
+                if figure_layout_errors:
+                    save_compile_error_log(output_dir, figure_layout_errors)
+                    return None, None, figure_layout_errors, {}
 
             from ..shared.table_converter import (
                 add_adjustbox_safety,
@@ -2012,6 +2272,8 @@ class MetaDataAgent(ReActAgent):
                 generated_sections[sec_type] = add_adjustbox_safety(
                     generated_sections[sec_type]
                 )
+            canonical_sections.clear()
+            canonical_sections.update(generated_sections)
 
             payload = self._build_typesetter_payload(
                 generated_sections=generated_sections,
@@ -2026,6 +2288,7 @@ class MetaDataAgent(ReActAgent):
                 section_order=section_order,
                 section_titles=section_titles,
                 detected_column_format=detected_column_format,
+                canonical_bibtex=canonical_bibtex,
             )
 
             # Prefer in-process peer TypesetterAgent (SDK mode); fall back to HTTP.
@@ -2038,19 +2301,38 @@ class MetaDataAgent(ReActAgent):
                     template_path=payload["template_path"],
                     template_config=ts_template_config,
                     references=payload["references"],
+                    canonical_bibtex=payload.get("canonical_bibtex"),
                     figure_ids=payload["figure_ids"],
                     output_dir=payload["output_dir"],
                     figures_source_dir=payload["figures_source_dir"],
                     figure_paths=payload["figure_paths"],
                     converted_tables=payload["converted_tables"],
                 )
-                return self._parse_typesetter_result(ts_state, output_dir)
+                parsed = self._parse_typesetter_result(ts_state, output_dir)
+                if canonical_bibtex and parsed[1]:
+                    Path(parsed[1], "references.bib").write_text(canonical_bibtex, encoding="utf-8")
+                if parsed[1]:
+                    from ..typesetter_agent.typesetter_helpers import validate_resolved_figure_includes
+
+                    include_errors = validate_resolved_figure_includes(parsed[1], figure_paths or {})
+                    if include_errors:
+                        return parsed[0], parsed[1], [*parsed[2], *include_errors], parsed[3]
+                return parsed
 
             # HTTP fallback (server mode — TypesetterAgent running as a separate service)
-            return await post_typesetter_compile(
+            parsed = await post_typesetter_compile(
                 payload=payload,
                 request_id=str(uuid.uuid4()),
             )
+            if canonical_bibtex and parsed[1]:
+                Path(parsed[1], "references.bib").write_text(canonical_bibtex, encoding="utf-8")
+            if parsed[1]:
+                from ..typesetter_agent.typesetter_helpers import validate_resolved_figure_includes
+
+                include_errors = validate_resolved_figure_includes(parsed[1], figure_paths or {})
+                if include_errors:
+                    return parsed[0], parsed[1], [*parsed[2], *include_errors], parsed[3]
+            return parsed
 
         except httpx.ConnectError:
             print("[MetaDataAgent] Error: Could not connect to Typesetter Agent")
@@ -2101,7 +2383,7 @@ class MetaDataAgent(ReActAgent):
                 template_type=template_type,
                 check_overflow=True,
                 check_underfill=True,
-                check_layout=False,
+                check_layout=True,
                 sections_info=sections_info or {},
             )
 

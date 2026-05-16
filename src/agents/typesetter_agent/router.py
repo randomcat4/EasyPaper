@@ -48,6 +48,7 @@ def create_typesetter_router(agent_instance):
             figure_ids = payload.payload.get("figure_ids", [])
             citation_ids = payload.payload.get("citation_ids", [])
             references = payload.payload.get("references", [])
+            canonical_bibtex = payload.payload.get("canonical_bibtex")
             work_id = payload.payload.get("work_id")
             output_dir = payload.payload.get("output_dir")
             figures_source_dir = payload.payload.get("figures_source_dir")
@@ -79,6 +80,7 @@ def create_typesetter_router(agent_instance):
                 figure_ids=figure_ids,
                 citation_ids=citation_ids,
                 references=references,
+                canonical_bibtex=canonical_bibtex,
                 work_id=work_id,
                 output_dir=output_dir,
                 figures_source_dir=figures_source_dir,

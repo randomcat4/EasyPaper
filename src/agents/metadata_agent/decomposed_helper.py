@@ -6,11 +6,23 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Tuple
 
 
+def _is_visible_evidence_for_section(enode, section_type: str) -> bool:
+    """Hide figure evidence outside its assigned owner section."""
+    node_type = str(getattr(enode, "node_type", "") or "").lower()
+    if node_type.endswith("figure") or node_type == "figure":
+        metadata = getattr(enode, "metadata", {}) or {}
+        owner_section = str(metadata.get("section", "") or "")
+        return bool(owner_section and owner_section == section_type)
+    return True
+
+
 def build_subsection_maps(section_plan) -> Tuple[Dict[int, Optional[str]], Dict[int, str]]:
     para_subsection_title: Dict[int, Optional[str]] = {}
     subsection_first_para: Dict[int, str] = {}
     subsections = getattr(section_plan, "subsections", None) or []
     if not subsections:
+        return para_subsection_title, subsection_first_para
+    if len(subsections) == 1:
         return para_subsection_title, subsection_first_para
 
     pidx_offset = len(section_plan.paragraphs)
@@ -30,23 +42,31 @@ def prepare_paragraph_generation_inputs(
     para,
     evidence_dag,
     writer_valid_keys: List[str],
+    section_type: str = "",
 ) -> Dict[str, object]:
     has_claim = bool(para.claim_id and evidence_dag is not None)
     evidence_snippets: List[str] = []
     evidence_snippet_map: Dict[str, str] = {}
     para_valid_refs: List[str] = list(writer_valid_keys)
+    writer_valid_set = set(writer_valid_keys)
 
     if has_claim:
         evidence_nodes = evidence_dag.get_evidence_for_claim(para.claim_id)
         for enode in evidence_nodes:
+            if not _is_visible_evidence_for_section(enode, section_type):
+                continue
             snippet = enode.content or enode.source_path or enode.node_id
             evidence_snippets.append(snippet)
             evidence_snippet_map[enode.node_id] = snippet
-            if enode.source_path and enode.source_path not in para_valid_refs:
+            if (
+                enode.source_path
+                and enode.source_path in writer_valid_set
+                and enode.source_path not in para_valid_refs
+            ):
                 para_valid_refs.append(enode.source_path)
 
     for ref_key in para.references_to_cite:
-        if ref_key not in para_valid_refs:
+        if ref_key in writer_valid_set and ref_key not in para_valid_refs:
             para_valid_refs.append(ref_key)
 
     figs_to_ref = getattr(para, "figures_to_reference", []) or []

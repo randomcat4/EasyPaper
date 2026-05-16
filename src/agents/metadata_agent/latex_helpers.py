@@ -4,10 +4,11 @@ Stateless LaTeX and typesetter-support helpers for MetaDataAgent.
 from __future__ import annotations
 
 import json
-import os
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+
+from ..shared.asset_paths import resolve_asset_path
 
 if TYPE_CHECKING:
     from .models import FigureSpec
@@ -22,18 +23,13 @@ def collect_figure_paths(
         if fig.auto_generate:
             print(f"[MetaDataAgent] Figure auto-generation not implemented: {fig.id}")
             continue
-        if fig.file_path:
-            if base_path and not os.path.isabs(fig.file_path):
-                resolved_path = os.path.join(base_path, fig.file_path)
+        figure_path = getattr(fig, "derived_file_path", None) or fig.file_path
+        if figure_path:
+            resolved = resolve_asset_path(figure_path, materials_root=base_path)
+            if resolved.exists and resolved.resolved_path:
+                paths[fig.id] = resolved.resolved_path
             else:
-                resolved_path = fig.file_path
-
-            resolved_path = os.path.normpath(resolved_path)
-
-            if os.path.exists(resolved_path):
-                paths[fig.id] = resolved_path
-            else:
-                print(f"[MetaDataAgent] Warning: Figure file not found: {resolved_path}")
+                print(f"[MetaDataAgent] Warning: Figure file not found: {resolved.resolved_path}")
     return paths
 
 
@@ -112,7 +108,7 @@ def deduplicate_figure_environments(
         if not content:
             continue
 
-        env_pattern = re.compile(r'\\begin\{(figure\*?)\}.*?\\end\{\1\}', re.DOTALL)
+        env_pattern = re.compile(r'\\begin\{(figure\*?)\}(?:\[[^\]]*\])?.*?\\end\{\1\}', re.DOTALL)
         new_content = content
         offset = 0
 
@@ -150,7 +146,7 @@ def enforce_table_placement(
         if not content:
             continue
 
-        env_pattern = re.compile(r'\\begin\{(table\*?)\}.*?\\end\{\1\}', re.DOTALL)
+        env_pattern = re.compile(r'\\begin\{(table\*?)\}(?:\[[^\]]*\])?.*?\\end\{\1\}', re.DOTALL)
         new_content = content
         offset = 0
 
@@ -172,6 +168,351 @@ def enforce_table_placement(
     if total_removed > 0:
         print(f"[EnforceTablePlacement] Removed {total_removed} misplaced table(s)")
     return result
+
+
+def enforce_figure_placement(
+    sections: Dict[str, str],
+    figure_assignments: Dict[str, str],
+) -> Dict[str, str]:
+    """
+    Remove assigned figure environments from non-owner sections.
+
+    The owner-section fallback injector runs after this helper. That ordering is
+    intentional: a misplaced figure definition must not make the correct owner
+    section look satisfied.
+    """
+    if not figure_assignments:
+        return sections
+
+    result = dict(sections)
+    total_removed = 0
+
+    for section_type, content in sections.items():
+        if not content:
+            continue
+
+        env_pattern = re.compile(r'\\begin\{(figure\*?)\}(?:\[[^\]]*\])?.*?\\end\{\1\}', re.DOTALL)
+        new_content = content
+        offset = 0
+
+        for m in env_pattern.finditer(content):
+            block = m.group(0)
+            labels = re.findall(r'\\label\{([^}]+)\}', block)
+            label = labels[0] if labels else None
+            if label and label in figure_assignments:
+                assigned_section = figure_assignments[label]
+                if section_type != assigned_section:
+                    start = m.start() + offset
+                    end = m.end() + offset
+                    new_content = new_content[:start] + new_content[end:]
+                    offset -= (m.end() - m.start())
+                    total_removed += 1
+
+        result[section_type] = new_content.strip()
+
+    if total_removed > 0:
+        print(f"[EnforceFigurePlacement] Removed {total_removed} misplaced figure(s)")
+    return result
+
+
+def _strip_latex_comments(content: str) -> str:
+    return re.sub(r'(?m)^\s*%.*$', '', content or "")
+
+
+def _strip_float_environments(content: str) -> str:
+    content = re.sub(r'\\begin\{figure\*?\}(?:\[[^\]]*\])?.*?\\end\{figure\*?\}', '', content or "", flags=re.DOTALL)
+    content = re.sub(r'\\begin\{table\*?\}(?:\[[^\]]*\])?.*?\\end\{table\*?\}', '', content, flags=re.DOTALL)
+    return content
+
+
+_HARDCODED_FIGURE_RE = re.compile(r'(?<![A-Za-z])(?:Figure|Fig\.)\s*~?\s*(\d+|\[[A-Za-z0-9?]+\])')
+
+
+def _stash_figure_float_blocks(content: str) -> Tuple[str, List[str]]:
+    float_blocks: List[str] = []
+
+    def _stash_float(match: re.Match[str]) -> str:
+        float_blocks.append(match.group(0))
+        return f"@@EASYPAPER_FLOAT_{len(float_blocks) - 1}@@"
+
+    stashed = re.sub(r'\\begin\{figure\*?\}(?:\[[^\]]*\])?.*?\\end\{figure\*?\}', _stash_float, content, flags=re.DOTALL)
+    return stashed, float_blocks
+
+
+def _restore_figure_float_blocks(content: str, float_blocks: List[str]) -> str:
+    restored = content
+    for idx, block in enumerate(float_blocks):
+        restored = restored.replace(f"@@EASYPAPER_FLOAT_{idx}@@", block)
+    return restored
+
+
+def _remove_unowned_hardcoded_figure_references(content: str) -> str:
+    """
+    Delete unrecoverable hard-coded figure numbers from prose.
+
+    If a section has no unique assigned figure, guessing a label would violate
+    semantic ownership. The least-bad deterministic repair is to remove only the
+    invalid visual pointer while leaving the scientific claim intact.
+    """
+    stashed, float_blocks = _stash_figure_float_blocks(content)
+    target = r'(?:\d+|\[[A-Za-z0-9?]+\])'
+    figure_token = rf'(?:Figure|Fig\.)\s*~?\s*{target}'
+
+    stashed = re.sub(
+        rf'\s*\(\s*(?:see\s+)?{figure_token}\s*\)',
+        '',
+        stashed,
+        flags=re.IGNORECASE,
+    )
+    stashed = re.sub(
+        rf'\bis\s+(?:illustrated|shown|depicted)\s+in\s+{figure_token}\s*,\s+which\s+details\b',
+        'details',
+        stashed,
+        flags=re.IGNORECASE,
+    )
+    stashed = re.sub(
+        rf'\b(?:as\s+)?(?:illustrated|shown|depicted)\s+in\s+{figure_token}\s*,?\s*',
+        '',
+        stashed,
+        flags=re.IGNORECASE,
+    )
+    stashed = re.sub(
+        rf'\s+\bin\s+{figure_token}\b',
+        '',
+        stashed,
+        flags=re.IGNORECASE,
+    )
+    stashed = re.sub(
+        rf'\s+(?:and|or)\s+{figure_token}\b',
+        '',
+        stashed,
+        flags=re.IGNORECASE,
+    )
+    stashed = re.sub(r'\s+([,.;:])', r'\1', stashed)
+    stashed = re.sub(r' {2,}', ' ', stashed)
+    return _restore_figure_float_blocks(stashed, float_blocks)
+
+
+def repair_hardcoded_figure_references(
+    generated_sections: Dict[str, str],
+    paper_plan: Any,
+) -> Tuple[Dict[str, str], List[str]]:
+    """
+    Repair hard-coded figure prose only when the section has one clear owner.
+
+    Cross-section or multi-figure guesses are intentionally rejected by returning
+    diagnostics for the validator to surface before compilation.
+    """
+    if not paper_plan:
+        return generated_sections, []
+
+    repaired = dict(generated_sections)
+    diagnostics: List[str] = []
+
+    for section in getattr(paper_plan, "sections", []) or []:
+        section_type = str(getattr(section, "section_type", "") or "")
+        content = repaired.get(section_type, "") or ""
+        if not content:
+            continue
+
+        owner_figures = [
+            str(getattr(placement, "figure_id", "") or "")
+            for placement in (getattr(section, "figures", []) or [])
+            if str(getattr(placement, "figure_id", "") or "")
+        ]
+        body = _strip_float_environments(_strip_latex_comments(content))
+        matches = list(_HARDCODED_FIGURE_RE.finditer(body))
+        if not matches:
+            continue
+
+        unique_owner = owner_figures[0] if len(set(owner_figures)) == 1 else ""
+        if not unique_owner:
+            repaired[section_type] = _remove_unowned_hardcoded_figure_references(content)
+            continue
+
+        def _replace(match: re.Match[str]) -> str:
+            return f"Figure~\\ref{{{unique_owner}}}"
+
+        # Apply to non-float prose. This keeps captions untouched while repairing
+        # the common generated-body failure mode.
+        stashed, float_blocks = _stash_figure_float_blocks(content)
+        stashed = _HARDCODED_FIGURE_RE.sub(_replace, stashed)
+        repaired[section_type] = _restore_figure_float_blocks(stashed, float_blocks)
+
+    return repaired, diagnostics
+
+
+def repair_non_owner_figure_references(
+    generated_sections: Dict[str, str],
+    paper_plan: Any,
+) -> Tuple[Dict[str, str], List[str]]:
+    """
+    Remove prose references to assigned figures from non-owner sections.
+
+    Figure placement is a semantic contract, not just a float-location hint. A
+    result figure assigned to Results should not be introduced by Introduction
+    prose because that revives the original result-figure-in-intro failure mode.
+    """
+    if not paper_plan:
+        return generated_sections, []
+
+    figure_owner: Dict[str, str] = {}
+    for section in getattr(paper_plan, "sections", []) or []:
+        section_type = str(getattr(section, "section_type", "") or "")
+        for placement in getattr(section, "figures", []) or []:
+            figure_id = str(getattr(placement, "figure_id", "") or "")
+            if figure_id and section_type:
+                figure_owner.setdefault(figure_id, section_type)
+
+    if not figure_owner:
+        return generated_sections, []
+
+    repaired = dict(generated_sections)
+    diagnostics: List[str] = []
+    ref_re = re.compile(r"\\(?:ref|autoref|cref|Cref)\{([^}]+)\}")
+
+    def _repair_reference_phrase(content: str, figure_id: str) -> str:
+        cmd_ref = rf"\\(?:ref|autoref|cref|Cref)\{{{re.escape(figure_id)}\}}"
+        figure_ref = rf"(?:Figure~)?{cmd_ref}"
+        stashed, float_blocks = _stash_figure_float_blocks(content)
+        stashed = re.sub(
+            rf"\s*\(\s*(?:see\s+)?{figure_ref}\s*\)",
+            "",
+            stashed,
+            flags=re.IGNORECASE,
+        )
+        stashed = re.sub(
+            rf",?\s+as\s+(?:illustrated|shown|depicted)\s+in\s+{figure_ref}",
+            "",
+            stashed,
+            flags=re.IGNORECASE,
+        )
+        stashed = re.sub(
+            rf"\s+(?:see\s+)?{figure_ref}",
+            "",
+            stashed,
+            flags=re.IGNORECASE,
+        )
+        stashed = re.sub(r"\s+([,.;:])", r"\1", stashed)
+        stashed = re.sub(r" {2,}", " ", stashed)
+        return _restore_figure_float_blocks(stashed, float_blocks)
+
+    for section in getattr(paper_plan, "sections", []) or []:
+        section_type = str(getattr(section, "section_type", "") or "")
+        content = repaired.get(section_type, "") or ""
+        if not section_type or not content:
+            continue
+
+        section_owned = {
+            str(getattr(placement, "figure_id", "") or "")
+            for placement in getattr(section, "figures", []) or []
+        }
+        section_owned.discard("")
+        body = _strip_float_environments(_strip_latex_comments(content))
+        non_owner_ids = sorted({
+            fig_id
+            for fig_id in ref_re.findall(body)
+            if fig_id in figure_owner and fig_id not in section_owned
+        })
+        if not non_owner_ids:
+            continue
+
+        for fig_id in non_owner_ids:
+            content = _repair_reference_phrase(content, fig_id)
+
+        body_after = _strip_float_environments(_strip_latex_comments(content))
+        remaining = sorted({
+            fig_id
+            for fig_id in ref_re.findall(body_after)
+            if fig_id in figure_owner and fig_id not in section_owned
+        })
+        if remaining:
+            diagnostics.append(
+                f"Section '{section_type}' references assigned figure(s) outside owner section: "
+                + ", ".join(remaining)
+            )
+        repaired[section_type] = content
+
+    return repaired, diagnostics
+
+
+_FLOAT_MARKER_RE = re.compile(r"\[FLOAT:([^\]]+)\]")
+
+
+def repair_float_markers(
+    generated_sections: Dict[str, str],
+    paper_plan: Any,
+) -> Tuple[Dict[str, str], List[str]]:
+    """
+    Resolve writer/reviewer ``[FLOAT:...]`` markers before LaTeX compilation.
+
+    Paragraph-stage float injection can be bypassed by later section-level
+    revisions. At the deterministic compile boundary, an owned assigned figure
+    marker becomes a label-based reference; markers to figures owned by other
+    sections or unknown ids are removed rather than guessed.
+    """
+    if not paper_plan:
+        return generated_sections, []
+
+    repaired = dict(generated_sections)
+    diagnostics: List[str] = []
+
+    def _remove_orphaned_marker_phrase(content: str, marker: str) -> str:
+        stashed, float_blocks = _stash_figure_float_blocks(content)
+        escaped = re.escape(marker)
+        stashed = re.sub(
+            rf"\s*\(\s*(?:see\s+)?{escaped}\s*\)",
+            "",
+            stashed,
+            flags=re.IGNORECASE,
+        )
+        stashed = re.sub(
+            rf",?\s+as\s+(?:illustrated|shown|depicted)\s+in\s+{escaped}",
+            "",
+            stashed,
+            flags=re.IGNORECASE,
+        )
+        stashed = re.sub(
+            rf"\s+(?:see\s+)?{escaped}",
+            "",
+            stashed,
+            flags=re.IGNORECASE,
+        )
+        stashed = re.sub(escaped, "", stashed)
+        stashed = re.sub(r"\s+([,.;:])", r"\1", stashed)
+        stashed = re.sub(r" {2,}", " ", stashed)
+        return _restore_figure_float_blocks(stashed, float_blocks)
+
+    for section in getattr(paper_plan, "sections", []) or []:
+        section_type = str(getattr(section, "section_type", "") or "")
+        content = repaired.get(section_type, "") or ""
+        if not section_type or not content:
+            continue
+        section_owned = {
+            str(getattr(placement, "figure_id", "") or "")
+            for placement in getattr(section, "figures", []) or []
+        }
+        section_owned.discard("")
+
+        def _replace(match: re.Match[str]) -> str:
+            float_id = match.group(1)
+            if float_id in section_owned:
+                return f"Figure~\\ref{{{float_id}}}"
+            return match.group(0)
+
+        content = _FLOAT_MARKER_RE.sub(_replace, content)
+        for marker_id in sorted(set(_FLOAT_MARKER_RE.findall(content))):
+            content = _remove_orphaned_marker_phrase(content, f"[FLOAT:{marker_id}]")
+        repaired[section_type] = content
+
+        remaining = _FLOAT_MARKER_RE.findall(content)
+        if remaining:
+            diagnostics.append(
+                f"Section '{section_type}' contains unresolved FLOAT marker(s): "
+                + ", ".join(sorted(set(remaining)))
+            )
+
+    return repaired, diagnostics
 
 
 def strip_code_path_references(
@@ -210,7 +551,13 @@ def strip_code_path_references(
 def normalize_float_placement(content: str) -> str:
     if not content:
         return content
-    content = re.sub(r'\\begin\{figure\*?\}\[t\]', lambda m: m.group(0).replace('[t]', '[htbp]'), content)
+
+    def _figure_float(match: re.Match[str]) -> str:
+        env_name = match.group(1)
+        return f"\\begin{{{env_name}}}[tbp]"
+
+    content = re.sub(r'\\begin\{(figure\*?)\}\[h!?tbp\]', _figure_float, content)
+    content = re.sub(r'\\begin\{figure\*?\}\[t\]', lambda m: m.group(0).replace('[t]', '[tbp]'), content)
     content = re.sub(r'\\begin\{table\*?\}\[t\]', lambda m: m.group(0).replace('[t]', '[htbp]'), content)
     return content
 
@@ -356,6 +703,189 @@ def collect_typesetter_figure_ids(
                 continue
             ids.add(token)
     return sorted(ids)
+
+
+def validate_assigned_figure_labels_and_refs(
+    generated_sections: Dict[str, str],
+    paper_plan: Any,
+    figures: Optional[List["FigureSpec"]],
+) -> List[str]:
+    """
+    Validate that planned figure assignments have a concrete writer usage path.
+
+    This runs before typesetting, so it checks labels and section-level reference
+    contracts rather than rewritten includegraphics paths.
+    """
+    known_figures = {str(getattr(fig, "id", "") or "") for fig in (figures or [])}
+    known_figures = {fig_id for fig_id in known_figures if fig_id}
+    errors: List[str] = []
+    for section in getattr(paper_plan, "sections", []) or []:
+        section_type = str(getattr(section, "section_type", "") or "")
+        section_content = generated_sections.get(section_type, "") or ""
+        body_content = _strip_float_environments(_strip_latex_comments(section_content))
+        content_refs = set(re.findall(r"\\(?:ref|autoref|cref|Cref)\{([^}]+)\}", body_content))
+        float_markers = _FLOAT_MARKER_RE.findall(body_content)
+        if float_markers:
+            errors.append(
+                f"Section '{section_type}' contains unresolved FLOAT marker(s): "
+                + ", ".join(sorted(set(float_markers)))
+            )
+        hardcoded_refs = _HARDCODED_FIGURE_RE.findall(body_content)
+        if hardcoded_refs:
+            refs = [f"Figure {num}" for num in sorted(set(hardcoded_refs))]
+            errors.append(
+                f"Section '{section_type}' contains hard-coded figure number reference(s): "
+                + ", ".join(refs)
+            )
+        for placement in getattr(section, "figures", []) or []:
+            figure_id = str(getattr(placement, "figure_id", "") or "")
+            if not figure_id:
+                continue
+            if known_figures and figure_id not in known_figures:
+                errors.append(
+                    f"Figure '{figure_id}' is assigned to section '{section_type}' but is not defined in metadata."
+                )
+            if figure_id not in content_refs:
+                errors.append(
+                    f"Figure '{figure_id}' is assigned to section '{section_type}' without a generated label-based prose reference."
+                )
+    return errors
+
+
+def _column_format_from_policy(
+    *,
+    template_guide: Any = None,
+    column_format: Optional[str] = None,
+) -> str:
+    fmt = (column_format or getattr(template_guide, "column_format", None) or "single")
+    fmt = str(fmt).strip().lower()
+    return "double" if fmt == "double" else "single"
+
+
+def validate_figure_layout_contract(
+    generated_sections: Dict[str, str],
+    paper_plan: Any,
+    figures: Optional[List["FigureSpec"]],
+    *,
+    template_guide: Any = None,
+    column_format: Optional[str] = None,
+) -> List[str]:
+    """
+    Validate figure environment/width contracts before LaTeX compilation.
+
+    The assignment/ref validator checks semantic usage. This validator checks
+    template-scoped float shape so a double-column `figure` cannot carry
+    text-width graphics and single-column templates do not receive `figure*`.
+    """
+    fmt = _column_format_from_policy(template_guide=template_guide, column_format=column_format)
+    wide_figures = {
+        str(fid) for fid in (getattr(paper_plan, "wide_figures", []) or [])
+        if str(fid)
+    }
+    for fig in figures or []:
+        if getattr(fig, "wide", False) and getattr(fig, "id", None):
+            wide_figures.add(str(fig.id))
+
+    errors: List[str] = []
+    block_re = re.compile(
+        r"\\begin\{(figure\*?)\}(?:\[[^\]]*\])?(?P<body>.*?)\\end\{\1\}",
+        re.DOTALL,
+    )
+    label_re = re.compile(r"\\label\{([^}]+)\}")
+    width_re = re.compile(r"width\s*=\s*([^,\]\s]+)")
+
+    for section_type, content in (generated_sections or {}).items():
+        for match in block_re.finditer(content or ""):
+            env_name = match.group(1)
+            body = match.group("body") or ""
+            label_match = label_re.search(body)
+            label = label_match.group(1) if label_match else "<unlabelled>"
+            width_match = width_re.search(body)
+            width = width_match.group(1) if width_match else ""
+            uses_textwidth = "\\textwidth" in width
+            uses_line_or_col = "\\linewidth" in width or "\\columnwidth" in width
+
+            if fmt == "single" and env_name == "figure*":
+                errors.append(
+                    f"Figure '{label}' in section '{section_type}' uses figure* in a single-column template."
+                )
+            if env_name == "figure" and uses_textwidth:
+                errors.append(
+                    f"Figure '{label}' in section '{section_type}' is single-column figure with text-width graphic ({width})."
+                )
+            if fmt == "double" and label in wide_figures and env_name != "figure*":
+                if not uses_line_or_col:
+                    errors.append(
+                        f"Wide figure '{label}' in section '{section_type}' was downgraded without column-safe width."
+                    )
+
+    return errors
+
+
+def detect_contextless_figure_pages(
+    pdf_path: Optional[str],
+    latex_dir: Optional[str],
+    figure_ids: List[str],
+) -> List[str]:
+    """
+    Warn when a labelled figure appears on a sparse PDF page.
+
+    This is intentionally heuristic and warning-only. It uses LaTeX aux label
+    pages plus extracted PDF text to find pages that appear to contain little
+    beyond a figure caption/header/footer.
+    """
+    if not pdf_path or not latex_dir or not figure_ids:
+        return []
+
+    aux_path = Path(latex_dir) / "main.aux"
+    pdf = Path(pdf_path)
+    if not aux_path.exists() or not pdf.exists():
+        return []
+
+    try:
+        aux_text = aux_path.read_text(encoding="utf-8", errors="ignore")
+    except Exception:
+        return []
+
+    label_pages: Dict[str, int] = {}
+    for fig_id in figure_ids:
+        pattern = re.compile(r"\\newlabel\{" + re.escape(fig_id) + r"\}\{\{[^{}]*\}\{(\d+)\}")
+        match = pattern.search(aux_text)
+        if match:
+            label_pages[fig_id] = int(match.group(1))
+
+    if not label_pages:
+        return []
+
+    try:
+        import fitz  # type: ignore
+    except Exception:
+        return []
+
+    warnings: List[str] = []
+    try:
+        doc = fitz.open(str(pdf))
+    except Exception:
+        return []
+
+    try:
+        for fig_id, page_num in sorted(label_pages.items(), key=lambda item: item[1]):
+            if page_num < 1 or page_num > len(doc):
+                continue
+            text = doc[page_num - 1].get_text("text") or ""
+            words = re.findall(r"[A-Za-z][A-Za-z0-9-]*", text)
+            body_words = [
+                word for word in words
+                if word.lower() not in {"figure", "fig", "table", "page"}
+            ]
+            if len(body_words) <= 45 and re.search(r"\bFigure\s+\d+", text):
+                warnings.append(
+                    f"Figure '{fig_id}' appears on page {page_num} with little surrounding body-text context."
+                )
+    finally:
+        doc.close()
+
+    return warnings
 
 
 def generate_bib_file(references: List[Dict[str, Any]]) -> str:

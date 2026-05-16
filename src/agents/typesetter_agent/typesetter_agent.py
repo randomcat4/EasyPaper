@@ -113,6 +113,7 @@ class TypesetterAgentState(TypedDict):
     figure_ids: Optional[List[str]]
     citation_ids: Optional[List[str]]
     references: Optional[List[Dict[str, Any]]]
+    canonical_bibtex: Optional[str]
     work_id: Optional[str]
     output_dir: Optional[str]  # User-specified output directory for final files
     figures_source_dir: Optional[str]  # Local directory with figure files to copy
@@ -500,8 +501,30 @@ class TypesetterAgent(BaseAgent):
         """
         work_dir = state.get("work_dir")
         references = state.get("references", [])
+        canonical_bibtex = state.get("canonical_bibtex")
         sections_dict = state.get("sections") or {}
         latex_content = state.get("latex_content") or ""
+
+        if canonical_bibtex is not None:
+            bib_path = os.path.join(work_dir, "references.bib")
+            with open(bib_path, "w", encoding="utf-8") as f:
+                f.write(canonical_bibtex)
+            bib_entries = [
+                BibEntry(
+                    key=ref.get("ref_id") or ref.get("id") or "unknown",
+                    entry_type="article",
+                    title=ref.get("title", ""),
+                    raw_bibtex=ref.get("bibtex"),
+                )
+                for ref in references
+                if ref.get("bibtex")
+            ]
+            logger.info(
+                "typesetter.written_canonical_bibtex entries=%d path=%s",
+                len(bib_entries),
+                bib_path,
+            )
+            return {"bib_entries": bib_entries}
 
         # Extract citation keys from all section content.
         all_content = "\n".join(sec_content for sec_content in sections_dict.values())
@@ -1129,6 +1152,7 @@ class TypesetterAgent(BaseAgent):
                   figure_ids: Optional[List[str]] = None,
                   citation_ids: Optional[List[str]] = None,
                   references: Optional[List[Dict[str, Any]]] = None,
+                  canonical_bibtex: Optional[str] = None,
                   work_id: Optional[str] = None,
                   output_dir: Optional[str] = None,
                   figures_source_dir: Optional[str] = None,
@@ -1167,6 +1191,7 @@ class TypesetterAgent(BaseAgent):
             "figure_ids": figure_ids or [],
             "citation_ids": citation_ids or [],
             "references": references or [],
+            "canonical_bibtex": canonical_bibtex,
             "work_id": work_id,
             "output_dir": output_dir,
             "figures_source_dir": figures_source_dir,

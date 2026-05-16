@@ -127,6 +127,43 @@ def rewrite_includegraphics_targets(
     return re.sub(pattern, _rewrite, content)
 
 
+def validate_resolved_figure_includes(
+    compiled_tex_or_main_tex: str,
+    figure_paths: Dict[str, str],
+) -> List[str]:
+    """
+    Validate post-typesetter includegraphics targets against resolved assets.
+
+    This must run after the typesetter has copied figures and rewritten figure
+    IDs to paths. It intentionally does not inspect raw writer sections.
+    """
+    if not compiled_tex_or_main_tex:
+        return []
+    tex_path = compiled_tex_or_main_tex
+    if os.path.isdir(tex_path):
+        tex_path = os.path.join(tex_path, "main.tex")
+    if not os.path.exists(tex_path):
+        return [f"Compiled TeX file not found for figure include validation: {tex_path}"]
+    work_dir = os.path.dirname(tex_path)
+    with open(tex_path, "r", encoding="utf-8") as handle:
+        content = handle.read()
+    targets = re.findall(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}", content or "")
+    errors: List[str] = []
+    for raw in targets:
+        target = str(raw).strip().replace("\\", "/")
+        if not target:
+            continue
+        candidates = [target]
+        root, ext = os.path.splitext(target)
+        if not ext:
+            candidates.extend(f"{target}{suffix}" for suffix in (".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps"))
+        if target in figure_paths:
+            candidates.append(os.path.join("figures", os.path.basename(figure_paths[target])))
+        if not any(os.path.exists(os.path.join(work_dir, candidate)) for candidate in candidates):
+            errors.append(f"Resolved figure include target is missing: {target}")
+    return errors
+
+
 def extract_citations_from_content(latex_content: str) -> List[str]:
     pattern = r'\\cite[tp]?\{([^}]+)\}'
     matches = re.findall(pattern, latex_content)

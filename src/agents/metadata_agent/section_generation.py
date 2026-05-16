@@ -17,21 +17,32 @@ from ..shared.session_memory import SessionMemory
 from .models import FigureSpec, PaperMetaData, SectionResult, TableSpec
 
 
+def _figures_visible_to_section(
+    figures: Optional[List[FigureSpec]],
+    section_type: str,
+) -> List[FigureSpec]:
+    """Expose assigned figures only to their owner section during writing."""
+    visible: List[FigureSpec] = []
+    for fig in figures or []:
+        owner = str(getattr(fig, "section", "") or "")
+        if not owner or owner == section_type:
+            visible.append(fig)
+    return visible
+
+
 def build_writer_valid_keys(
     section_plan,
     ref_pool: ReferencePool,
 ) -> List[str]:
-    section_keys = (
-        section_plan.assigned_refs
-        if section_plan and section_plan.assigned_refs
-        else list(ref_pool.valid_citation_keys)
+    section_type = getattr(section_plan, "section_type", None) if section_plan else None
+    allowed = ref_pool.citable_keys(section_type)
+    section_keys = section_plan.assigned_refs if section_plan and section_plan.assigned_refs else list(allowed)
+    selected_keys = (
+        section_plan.budget_selected_refs
+        if section_plan and section_plan.budget_selected_refs
+        else section_keys
     )
-    reserve_keys = (
-        section_plan.budget_reserve_refs
-        if section_plan and section_plan.budget_reserve_refs
-        else []
-    )
-    return list(dict.fromkeys(list(section_keys) + list(reserve_keys)))
+    return [key for key in dict.fromkeys(list(selected_keys)) if key in allowed]
 
 
 def append_prompt_trace(
@@ -136,10 +147,10 @@ async def generate_introduction_section(
         method_summary=metadata.method,
         data_summary=metadata.data,
         experiments_summary=metadata.experiments,
-        references=ref_pool.get_all_refs(),
+        references=ref_pool.citable_refs("introduction"),
         style_guide=metadata.style_guide,
         section_plan=section_plan,
-        figures=figures,
+        figures=_figures_visible_to_section(figures, "introduction"),
         tables=tables,
         active_skills=get_active_skills_fn("introduction", metadata.style_guide),
         code_context=intro_code_context,
@@ -257,10 +268,10 @@ async def generate_body_section(
         metadata_content=metadata_content,
         intro_context=intro_context,
         contributions=contributions,
-        references=ref_pool.get_all_refs(),
+        references=ref_pool.citable_refs(section_type),
         style_guide=metadata.style_guide,
         section_plan=section_plan,
-        figures=figures,
+        figures=_figures_visible_to_section(figures, section_type),
         tables=tables,
         converted_tables=converted_tables,
         active_skills=get_active_skills_fn(section_type, metadata.style_guide),
@@ -289,7 +300,7 @@ async def generate_body_section(
         section_plan=section_plan,
         writer_valid_keys=writer_valid_keys,
         section_title_str=section_title,
-        figures=figures,
+        figures=_figures_visible_to_section(figures, section_type),
         evidence_dag=evidence_dag,
         memory=memory,
         emitter=emitter,

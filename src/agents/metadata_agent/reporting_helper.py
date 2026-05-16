@@ -4,7 +4,7 @@ Reporting and alignment helper utilities for MetaDataAgent.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 from ..shared.session_memory import SessionMemory
 
@@ -287,6 +287,7 @@ class ReportingHelper:
         *,
         paper_plan: Optional[PaperPlan],
         generated_sections: Dict[str, str],
+        valid_citation_keys: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
         if not paper_plan:
             return []
@@ -294,7 +295,10 @@ class ReportingHelper:
         usage_rows: List[Dict[str, Any]] = []
         for sp in paper_plan.sections:
             final_content = generated_sections.get(sp.section_type, "")
-            writer_valid_keys = list(dict.fromkeys(list(sp.assigned_refs or []) + list(sp.budget_reserve_refs or [])))
+            if valid_citation_keys is not None:
+                writer_valid_keys = list(valid_citation_keys)
+            else:
+                writer_valid_keys = list(dict.fromkeys(list(sp.budget_selected_refs or sp.assigned_refs or [])))
             usage_row = self.collect_section_citation_budget_usage(
                 section_type=sp.section_type,
                 content=final_content,

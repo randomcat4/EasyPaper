@@ -384,3 +384,29 @@ def sanitize_conclusion_like_subsections(section: SectionPlan) -> SectionPlan:
     if section.section_type == "discussion" and "conclusion" in (section.section_title or "").lower():
         section.section_title = "Discussion"
     return section
+
+
+def collapse_singleton_subsections(section: SectionPlan) -> SectionPlan:
+    """
+    Avoid producing a section with exactly one subsection.
+
+    A single child heading does not create useful hierarchy; it only repeats the
+    parent section boundary. Keep the paragraph plan, but promote it to the
+    section body so final LaTeX renders as ordinary section prose.
+    """
+    if len(section.subsections or []) != 1:
+        return section
+
+    only_subsection = section.subsections[0]
+    section.paragraphs = [*section.paragraphs, *only_subsection.paragraphs]
+    section.subsections = []
+    section.sectioning_recommended = False
+    return section
+
+
+def enforce_section_structure_contracts(section: SectionPlan) -> SectionPlan:
+    """Apply deterministic section-shape invariants after LLM planning edits."""
+    section = sanitize_conclusion_like_subsections(section)
+    section = collapse_singleton_subsections(section)
+    section.sectioning_recommended = bool(section.subsections)
+    return section

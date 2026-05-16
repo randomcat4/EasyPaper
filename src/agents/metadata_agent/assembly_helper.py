@@ -99,23 +99,24 @@ def validate_and_merge_new_references(
         return content
 
     print(f"[ValidateRefs] Content cites {len(cited_keys)} keys: {cited_keys}")
-    hallucinated_keys = []
+    removable_keys = []
     for key in cited_keys:
-        if ref_pool.has_key(key):
+        if key in ref_pool.valid_citation_keys:
             continue
         if key in search_results:
             added = ref_pool.add_discovered(key, search_results[key], source="search")
             if added:
-                print(f"[ValidateRefs] Added discovered ref: {key}")
+                print(f"[ValidateRefs] Stored unvetted discovered ref and removed citation: {key}")
             else:
-                print(f"[ValidateRefs] Duplicate discovered ref (skipped): {key}")
+                print(f"[ValidateRefs] Non-citable discovered ref removed: {key}")
+            removable_keys.append(key)
         else:
-            hallucinated_keys.append(key)
+            removable_keys.append(key)
             print(f"[ValidateRefs] Hallucinated key removed: {key}")
 
-    for key in hallucinated_keys:
+    for key in removable_keys:
         content = ReferencePool.remove_citation(content, key)
 
-    if hallucinated_keys:
-        print(f"[ValidateRefs] Removed {len(hallucinated_keys)} hallucinated citations")
+    if removable_keys:
+        print(f"[ValidateRefs] Removed {len(removable_keys)} non-citable citations")
     return content

@@ -127,6 +127,8 @@ class VLMReviewResult(BaseModel):
     overflow_pages: float = 0.0
     underfill_detected: bool = False
     issues: List[LayoutIssue] = Field(default_factory=list)
+    needs_layout_repair: bool = False
+    blocking_layout_issues: List[LayoutIssue] = Field(default_factory=list)
     page_analyses: List[PageAnalysis] = Field(default_factory=list)
     section_recommendations: Dict[str, SectionAdvice] = Field(default_factory=dict)
     summary: str = ""

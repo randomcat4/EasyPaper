@@ -71,6 +71,7 @@ async def run_decomposed_section_generation(
             para=para,
             evidence_dag=evidence_dag,
             writer_valid_keys=writer_valid_keys,
+            section_type=section_type,
         )
         has_claim = bool(paragraph_inputs["has_claim"])
         current_subsection_title = para_subsection_title.get(pidx, "")

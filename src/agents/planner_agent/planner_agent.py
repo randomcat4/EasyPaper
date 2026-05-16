@@ -58,10 +58,13 @@ from .planner_utils import (
     safe_load_json,
 )
 from .plan_review_rules import (
+    classify_figure_semantics,
     classify_intro_table_semantics,
     deterministic_plan_review_issues,
     is_advisory_plan_issue,
     is_intro_like_section,
+    is_method_like_section,
+    is_related_work_like_section,
 )
 from .planner_context import (
     format_code_assets_for_planning,
@@ -79,6 +82,11 @@ from .planner_elements import (
     parse_element_assignment,
     should_be_wide_figure,
     should_be_wide_table,
+)
+from .planner_fact_lock import (
+    CanonicalFactLock,
+    apply_canonical_fact_lock,
+    build_canonical_fact_lock,
 )
 from .planner_citations import (
     distribute_citations_topdown,
@@ -108,11 +116,14 @@ from .planner_discovery import (
     generate_search_queries,
     score_papers_by_relevance,
 )
+from .planner_query_policy import build_seed_queries
 from .planner_sections import (
     decide_section_structure,
+    enforce_section_structure_contracts,
     parse_paragraph_plans,
     plan_flat_paragraphs,
     plan_subsection_paragraphs,
+    collapse_singleton_subsections,
     sanitize_conclusion_like_subsections,
     split_into_subsections,
 )
@@ -250,6 +261,37 @@ class PlannerAgent(BaseAgent):
         return provenance
 
     @staticmethod
+    def _build_figure_provenance(figures: Optional[List[Any]]) -> Dict[str, Any]:
+        """Build side-context figure metadata keyed by figure id."""
+        provenance: Dict[str, Any] = {}
+        for figure in figures or []:
+            figure_id = str(getattr(figure, "id", "") or "")
+            if not figure_id and isinstance(figure, dict):
+                figure_id = str(figure.get("id", "") or "")
+            if not figure_id:
+                continue
+            if hasattr(figure, "model_dump"):
+                provenance[figure_id] = figure.model_dump()
+            elif isinstance(figure, dict):
+                provenance[figure_id] = dict(figure)
+            else:
+                provenance[figure_id] = {
+                    key: getattr(figure, key, "")
+                    for key in (
+                        "id",
+                        "caption",
+                        "description",
+                        "section",
+                        "semantic_role",
+                        "supplementation_rationale",
+                        "target_type",
+                        "generated_by",
+                    )
+                    if hasattr(figure, key)
+                }
+        return provenance
+
+    @staticmethod
     def _section_base_for_table_remap(section_type: str) -> str:
         """
         Normalize a section type for result-table remap decisions.
@@ -305,6 +347,204 @@ class PlannerAgent(BaseAgent):
             table_info=table_info,
             table_analysis=analyses.get(table_id),
         )
+
+    def _figure_semantics(
+        self,
+        figure_id: str,
+        placement: Optional[Any],
+        figure_info: Optional[Any],
+        figure_provenance: Optional[Dict[str, Any]],
+        figure_analyses: Optional[Dict[str, Any]],
+    ) -> str:
+        analyses = figure_analyses or {}
+        return classify_figure_semantics(
+            figure_id,
+            placement=placement,
+            figure_provenance=figure_provenance,
+            figure_info=figure_info,
+            figure_analysis=analyses.get(figure_id),
+        )
+
+    @classmethod
+    def _is_excluded_result_figure_section(cls, section_type: str) -> bool:
+        base = cls._section_base_for_table_remap(section_type)
+        return (
+            base in {"abstract", "conclusion"}
+            or is_intro_like_section(section_type)
+            or is_related_work_like_section(section_type)
+            or is_method_like_section(section_type)
+        )
+
+    @classmethod
+    def _find_result_figure_destination(
+        cls,
+        paper_plan: PaperPlan,
+        current_section_type: str,
+    ) -> Optional[SectionPlan]:
+        candidates = [
+            section for section in paper_plan.sections
+            if section.section_type != current_section_type
+            and not cls._is_excluded_result_figure_section(section.section_type)
+        ]
+        priority = ("result", "results", "evaluation", "experiment", "analysis", "discussion")
+        for base in priority:
+            for section in candidates:
+                if cls._section_base_for_table_remap(section.section_type) == base:
+                    return section
+        return candidates[0] if candidates else None
+
+    def _sanitize_misplaced_result_figures(
+        self,
+        paper_plan: PaperPlan,
+        figure_infos: Dict[str, Any],
+        figure_provenance: Dict[str, Any],
+        figure_analyses: Optional[Dict[str, Any]],
+    ) -> None:
+        """Move or drop pre-populated result-like figures from early sections."""
+        moves: List[tuple[SectionPlan, Optional[SectionPlan], FigurePlacement]] = []
+        for section in paper_plan.sections:
+            if not self._is_excluded_result_figure_section(section.section_type):
+                continue
+            for placement in list(section.figures):
+                figure_id = placement.figure_id
+                classification = self._figure_semantics(
+                    figure_id,
+                    placement,
+                    figure_infos.get(figure_id),
+                    figure_provenance,
+                    figure_analyses,
+                )
+                if classification != "result_like":
+                    continue
+                target = self._find_result_figure_destination(
+                    paper_plan,
+                    section.section_type,
+                )
+                if not target:
+                    logger.warning(
+                        "planner.misplaced_result_figure_definition_dropped figure_id=%s",
+                        figure_id,
+                    )
+                moves.append((section, target, placement))
+
+        for source, target, placement in moves:
+            source.figures = [
+                figure for figure in source.figures
+                if figure.figure_id != placement.figure_id
+            ]
+            if target and all(figure.figure_id != placement.figure_id for figure in target.figures):
+                target.figures.append(placement)
+
+    @staticmethod
+    def _sanitize_unknown_figures(
+        paper_plan: PaperPlan,
+        known_figure_ids: Optional[set[str]],
+    ) -> None:
+        """Drop planner-hallucinated figure ids that do not exist in request metadata."""
+        if not known_figure_ids:
+            return
+
+        known = {str(fig_id) for fig_id in known_figure_ids if str(fig_id)}
+        paper_plan.wide_figures = [
+            fig_id for fig_id in paper_plan.wide_figures if fig_id in known
+        ]
+        for section in paper_plan.sections:
+            section.figures = [
+                placement
+                for placement in section.figures
+                if str(placement.figure_id or "") in known
+            ]
+            section.figures_to_reference = [
+                fig_id for fig_id in section.figures_to_reference if fig_id in known
+            ]
+            for paragraph in section._all_paragraphs():
+                paragraph.figures_to_reference = [
+                    fig_id for fig_id in paragraph.figures_to_reference if fig_id in known
+                ]
+                paragraph.figure_usages = [
+                    usage
+                    for usage in paragraph.figure_usages
+                    if str(getattr(usage, "figure_id", "") or "") in known
+                ]
+
+    @staticmethod
+    def _ensure_figure_usage_contracts(paper_plan: PaperPlan) -> None:
+        """Attach each section-defined figure to a paragraph reference contract."""
+        for section in paper_plan.sections:
+            paragraphs = section._all_paragraphs()
+            if not paragraphs:
+                continue
+            first_paragraph = paragraphs[0]
+            for placement in section.figures:
+                figure_id = placement.figure_id
+                if not figure_id:
+                    continue
+                section_refs = set(section.figures_to_reference or [])
+                paragraph_refs = set(first_paragraph.figures_to_reference or [])
+                all_para_refs = {
+                    ref
+                    for para in paragraphs
+                    for ref in (para.figures_to_reference or [])
+                }
+                if figure_id not in section_refs:
+                    section.figures_to_reference.append(figure_id)
+                if figure_id not in paragraph_refs and figure_id not in all_para_refs:
+                    first_paragraph.figures_to_reference.append(figure_id)
+
+    @staticmethod
+    def _enforce_plan_structure_contracts(paper_plan: PaperPlan) -> PaperPlan:
+        """Keep sectioning decisions valid after planner optimizer rewrites."""
+        paper_plan.sections = [
+            enforce_section_structure_contracts(section)
+            for section in paper_plan.sections
+        ]
+        return paper_plan
+
+    @classmethod
+    def _preserve_non_result_figure_assignments(
+        cls,
+        previous_plan: PaperPlan,
+        revised_plan: PaperPlan,
+        figure_provenance: Optional[Dict[str, Any]],
+    ) -> None:
+        """
+        Keep accepted non-result figure placements from disappearing in review.
+
+        The optimizer may fix missing paragraph usage by removing an assigned
+        figure. That is acceptable for misplaced result figures, but not for
+        supplemental architecture/pipeline/framework visuals that have already
+        passed semantic placement checks.
+        """
+        provenance = figure_provenance or {}
+        revised_defined = {
+            placement.figure_id
+            for section in revised_plan.sections
+            for placement in section.figures
+        }
+        revised_sections = {section.section_type: section for section in revised_plan.sections}
+
+        for previous_section in previous_plan.sections:
+            revised_section = revised_sections.get(previous_section.section_type)
+            if not revised_section:
+                continue
+            for placement in previous_section.figures:
+                figure_id = placement.figure_id
+                if not figure_id or figure_id in revised_defined:
+                    continue
+                classification = classify_figure_semantics(
+                    figure_id,
+                    placement=placement,
+                    figure_provenance=provenance,
+                )
+                if classification == "result_like":
+                    continue
+                revised_section.figures.append(placement)
+                revised_defined.add(figure_id)
+                if (
+                    figure_id in previous_plan.wide_figures
+                    and figure_id not in revised_plan.wide_figures
+                ):
+                    revised_plan.wide_figures.append(figure_id)
 
     def _sanitize_intro_result_tables(
         self,
@@ -486,10 +726,25 @@ class PlannerAgent(BaseAgent):
         """Ensure each figure/table is defined in exactly one section."""
         all_figures = {f.id: f for f in (request.figures or [])}
         all_tables = {t.id: t for t in (request.tables or [])}
+        figure_provenance = self._build_figure_provenance(request.figures or [])
         table_provenance = self._build_table_provenance(request.tables or [])
 
-        if not all_figures and not all_tables and not any(s.tables for s in paper_plan.sections):
+        if (
+            not all_figures
+            and not all_tables
+            and not any(s.tables for s in paper_plan.sections)
+            and not any(s.figures for s in paper_plan.sections)
+        ):
             return
+
+        self._sanitize_unknown_figures(paper_plan, set(all_figures))
+
+        self._sanitize_misplaced_result_figures(
+            paper_plan,
+            all_figures,
+            figure_provenance,
+            figure_analyses,
+        )
 
         self._sanitize_intro_result_tables(
             paper_plan,
@@ -559,16 +814,44 @@ class PlannerAgent(BaseAgent):
             if not target:
                 continue
             vlm_data = fa.get(fig_id)
-            target.figures.append(
-                FigurePlacement(
-                    figure_id=fig_id,
-                    semantic_role=getattr(vlm_data, "semantic_role", "") if vlm_data else "",
-                    message=getattr(vlm_data, "message", "") if vlm_data else "",
-                    is_wide=should_be_wide_figure(fig_info, vlm_data),
-                    position_hint="mid",
-                    caption_guidance=getattr(vlm_data, "caption_guidance", "") if vlm_data else "",
-                )
+            placement = FigurePlacement(
+                figure_id=fig_id,
+                semantic_role=(
+                    getattr(vlm_data, "semantic_role", "")
+                    if vlm_data else getattr(fig_info, "semantic_role", "")
+                ),
+                message=(
+                    getattr(vlm_data, "message", "")
+                    if vlm_data else getattr(fig_info, "supplementation_rationale", "")
+                ),
+                is_wide=should_be_wide_figure(fig_info, vlm_data),
+                position_hint="mid",
+                caption_guidance=getattr(vlm_data, "caption_guidance", "") if vlm_data else "",
             )
+            classification = self._figure_semantics(
+                fig_id,
+                placement,
+                fig_info,
+                figure_provenance,
+                figure_analyses,
+            )
+            if (
+                self._is_excluded_result_figure_section(target.section_type)
+                and classification == "result_like"
+            ):
+                remap_target = self._find_result_figure_destination(
+                    paper_plan,
+                    target.section_type,
+                )
+                if remap_target:
+                    target = remap_target
+                else:
+                    logger.warning(
+                        "planner.misplaced_result_figure_definition_skipped figure_id=%s",
+                        fig_id,
+                    )
+                    continue
+            target.figures.append(placement)
 
         for tbl_id, tbl_info in unassigned_tbls.items():
             st = assignment.get(tbl_id, "")
@@ -607,6 +890,8 @@ class PlannerAgent(BaseAgent):
                     )
                     continue
             target.tables.append(placement)
+
+        self._ensure_figure_usage_contracts(paper_plan)
 
     async def _decide_section_structure(
         self,
@@ -773,6 +1058,7 @@ class PlannerAgent(BaseAgent):
         plan: PaperPlan,
         iteration: int,
         table_provenance: Optional[Dict[str, Any]] = None,
+        figure_provenance: Optional[Dict[str, Any]] = None,
     ) -> PlanReviewIteration:
         """
         Run one critic pass and normalize issues.
@@ -856,6 +1142,7 @@ class PlannerAgent(BaseAgent):
             deterministic_plan_review_issues(
                 plan,
                 table_provenance=table_provenance,
+                figure_provenance=figure_provenance,
             )
         )
 
@@ -917,6 +1204,8 @@ class PlannerAgent(BaseAgent):
         max_iterations: int = 2,
         enabled: bool = True,
         table_provenance: Optional[Dict[str, Any]] = None,
+        figure_provenance: Optional[Dict[str, Any]] = None,
+        fact_lock: Optional[CanonicalFactLock] = None,
     ) -> tuple[PaperPlan, PlanReviewSummary]:
         """
         Run iterative critic-optimizer refinement over a plan.
@@ -935,11 +1224,16 @@ class PlannerAgent(BaseAgent):
             final_status="not_run",
         )
         self._last_plan_evolution = None
+        known_figure_ids = set(figure_provenance or {})
         if not enabled or max_iterations <= 0:
+            self._sanitize_unknown_figures(plan, known_figure_ids)
             summary.final_status = "skipped"
             return enforce_full_paper_plan_invariant(plan), summary
 
-        current_plan = enforce_full_paper_plan_invariant(plan)
+        current_plan = self._enforce_plan_structure_contracts(
+            enforce_full_paper_plan_invariant(plan)
+        )
+        self._sanitize_unknown_figures(current_plan, known_figure_ids)
         evolution: Dict[str, Any] = {
             "enabled": True,
             "max_iterations": max(0, int(max_iterations)),
@@ -953,6 +1247,7 @@ class PlannerAgent(BaseAgent):
                 current_plan,
                 iteration,
                 table_provenance=table_provenance,
+                figure_provenance=figure_provenance,
             )
             summary.iterations.append(review_iter)
             iteration_trace: Dict[str, Any] = {
@@ -992,7 +1287,27 @@ class PlannerAgent(BaseAgent):
                 revision_issues,
                 iteration,
             )
-            revised_plan = enforce_full_paper_plan_invariant(revised_plan)
+            revised_plan = self._enforce_plan_structure_contracts(
+                enforce_full_paper_plan_invariant(revised_plan)
+            )
+            fact_lock_issues: List[PlanReviewIssue] = []
+            if fact_lock is not None:
+                revised_plan, fact_lock_issues = apply_canonical_fact_lock(
+                    revised_plan,
+                    fact_lock,
+                    iteration=iteration,
+                )
+                revised_plan = self._enforce_plan_structure_contracts(
+                    enforce_full_paper_plan_invariant(revised_plan)
+                )
+                if fact_lock_issues:
+                    summary.iterations[-1].issues.extend(fact_lock_issues)
+                    iteration_trace["issues"].extend(
+                        issue.model_dump(mode="json") for issue in fact_lock_issues
+                    )
+                    iteration_trace.setdefault("fact_lock_conflicts", []).extend(
+                        issue.model_dump(mode="json") for issue in fact_lock_issues
+                    )
             changed = revised_plan.model_dump() != current_plan.model_dump()
             summary.iterations[-1].changed = changed
             iteration_trace["changed"] = changed
@@ -1002,6 +1317,16 @@ class PlannerAgent(BaseAgent):
                 )
                 iteration_trace["status"] = "optimizer_unchanged"
                 break
+            self._preserve_non_result_figure_assignments(
+                current_plan,
+                revised_plan,
+                figure_provenance,
+            )
+            self._sanitize_unknown_figures(revised_plan, known_figure_ids)
+            self._ensure_figure_usage_contracts(revised_plan)
+            revised_plan = self._enforce_plan_structure_contracts(
+                enforce_full_paper_plan_invariant(revised_plan)
+            )
             current_plan = revised_plan
             iteration_trace["after"] = revised_plan.model_dump(mode="json")
             iteration_trace["status"] = "changed"
@@ -1020,7 +1345,9 @@ class PlannerAgent(BaseAgent):
                 if issue.is_blocking and not is_advisory_plan_issue(issue)
             ]
             summary.final_status = "needs_revision" if latest_blocking else "passed"
-        current_plan = enforce_full_paper_plan_invariant(current_plan)
+        current_plan = self._enforce_plan_structure_contracts(
+            enforce_full_paper_plan_invariant(current_plan)
+        )
         evolution["final_status"] = summary.final_status
         evolution["final_plan"] = current_plan.model_dump(mode="json")
         self._last_plan_evolution = evolution
@@ -1060,6 +1387,7 @@ class PlannerAgent(BaseAgent):
 
         n_figures = len(request.figures) if request.figures else 0
         n_tables = len(request.tables) if request.tables else 0
+        figure_provenance = self._build_figure_provenance(request.figures or [])
         table_provenance = self._build_table_provenance(request.tables or [])
 
         # VLM analysis before word budget so wide-figure counts use VLM + geometry
@@ -1219,7 +1547,7 @@ class PlannerAgent(BaseAgent):
         sections: List[SectionPlan] = []
 
         figure_assignment = self._assign_figures_to_sections(
-            request.figures or [], section_order,
+            request.figures or [], section_order, figure_analyses or {},
         )
 
         # Build initial SectionPlan shells with mission/key_content from Step 1,
@@ -1329,8 +1657,9 @@ class PlannerAgent(BaseAgent):
                     contributions=contributions,
                 )
                 section = sanitize_conclusion_like_subsections(section)
+                section = collapse_singleton_subsections(section)
                 sections[idx] = section
-                section.sectioning_recommended = True
+                section.sectioning_recommended = bool(section.subsections)
                 sub_summary = ", ".join(s.title for s in section.subsections)
                 total_paras_in_section = sum(
                     len(s.paragraphs) for s in section.subsections
@@ -1432,6 +1761,8 @@ class PlannerAgent(BaseAgent):
             max_iterations=effective_review_max_iterations,
             enabled=effective_review_enabled,
             table_provenance=table_provenance,
+            figure_provenance=figure_provenance,
+            fact_lock=build_canonical_fact_lock(paper_plan, request),
         )
         self._last_plan_review_summary = review_summary
         self._last_plan = paper_plan
@@ -1469,24 +1800,17 @@ class PlannerAgent(BaseAgent):
         per_round = max(3, int(cfg.get("search_results_per_round", 5)))
         delay_sec = max(0.5, float(cfg.get("planner_inter_round_delay_sec", 1.5)))
 
-        seeds = [
-            title,
-            f"{title} {idea_hypothesis[:160]}",
-            f"{title} {method[:180]}",
-            f"{title} {data[:160]}",
-            f"{title} {experiments[:180]}",
-            f"{method[:120]} {experiments[:120]}",
-        ]
-        queries: List[str] = []
-        seen_q = set()
-        for q in seeds:
-            qq = " ".join(str(q).split()).strip()
-            if len(qq) < 8 or qq in seen_q:
-                continue
-            seen_q.add(qq)
-            queries.append(qq)
-            if len(queries) >= max_queries:
-                break
+        queries = build_seed_queries(
+            title=title,
+            idea_hypothesis=idea_hypothesis,
+            method=method,
+            data=data,
+            experiments=experiments,
+            max_queries=max_queries,
+        )
+        if not queries:
+            logger.info("planner.seed_reference_discovery skipped=no_quality_queries")
+            return []
 
         discovered: List[Dict[str, Any]] = []
         seen_keys = set(existing_ref_keys)
@@ -1537,6 +1861,13 @@ class PlannerAgent(BaseAgent):
               plus the manuscript title and idea — not from section key points.
             - Returns a flat list of papers; callers decide pool membership.
         """
+        return await discover_landscape_references_helper(
+            core_analysis=core_analysis,
+            title=title,
+            idea_hypothesis=idea_hypothesis,
+            paper_search_config=paper_search_config,
+            logger=logger,
+        )
         import asyncio
         from ..shared.tools.paper_search import PaperSearchTool
 
@@ -1651,6 +1982,13 @@ class PlannerAgent(BaseAgent):
             - Scans section key points and paragraph text for known triggers.
             - Returns section_type -> papers (same shape as ``discover_references``).
         """
+        return await discover_utility_references_helper(
+            plan=plan,
+            existing_ref_keys=existing_ref_keys,
+            paper_search_config=paper_search_config,
+            logger=logger,
+            triggers=self._UTILITY_LITERATURE_TRIGGERS,
+        )
         import asyncio
         from ..shared.tools.paper_search import PaperSearchTool
 
@@ -1753,6 +2091,16 @@ class PlannerAgent(BaseAgent):
             - `Dict[str, List[Dict]]`: section_type -> list of discovered papers
               (each with ref_id, bibtex, title, etc.)
         """
+        return await discover_references_helper(
+            plan=plan,
+            existing_ref_keys=existing_ref_keys,
+            paper_search_config=paper_search_config,
+            logger=logger,
+            generate_search_queries_fn=self._generate_search_queries,
+            estimate_total_citations_fn=self._estimate_total_citations,
+            distribute_citations_topdown_fn=self._distribute_citations_topdown,
+            filter_papers_by_relevance_fn=self._filter_papers_by_relevance,
+        )
         import asyncio
         from ..shared.tools.paper_search import PaperSearchTool
 
@@ -1979,6 +2327,18 @@ class PlannerAgent(BaseAgent):
             - `research_context` (Optional[Dict[str, Any]]): Research context with
               ``claim_evidence_matrix`` for claim-aware reference priority.
         """
+        return assign_references_helper(
+            plan=plan,
+            discovered=discovered,
+            core_ref_keys=core_ref_keys,
+            paper_search_config=paper_search_config,
+            research_context=research_context,
+            logger=logger,
+            estimate_total_citations_fn=self._estimate_total_citations,
+            distribute_citations_topdown_fn=self._distribute_citations_topdown,
+            rank_references_for_section_fn=self._rank_references_for_section,
+            infer_section_citation_budget_fn=self._infer_section_citation_budget,
+        )
         cfg = paper_search_config or {}
         budget_enabled = cfg.get("citation_budget_enabled", True)
         soft_cap = cfg.get("citation_budget_soft_cap", True)

@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     Any,
@@ -34,6 +35,13 @@ from ..reviewer_agent.models import (
 from ..shared.session_memory import SessionMemory, ReviewRecord
 from ...models.evidence_graph import EvidenceDAG
 from ..shared.reference_pool import ReferencePool
+from .latex_helpers import (
+    repair_float_markers,
+    repair_hardcoded_figure_references,
+    repair_non_owner_figure_references,
+    validate_assigned_figure_labels_and_refs,
+    validate_figure_layout_contract,
+)
 from .models import StructuralAction
 
 if TYPE_CHECKING:
@@ -41,6 +49,21 @@ if TYPE_CHECKING:
     from ..planner_agent.models import PaperPlan as PlannerPaperPlan
 
 logger = logging.getLogger("uvicorn.error")
+
+
+@dataclass
+class ReviewOrchestrationResult:
+    generated_sections: Dict[str, str]
+    sections_results: List[Any]
+    review_iterations: int
+    target_word_count: Optional[int]
+    final_pdf_path: Optional[str]
+    final_sections_fingerprint: Optional[str]
+    last_vlm_result: Optional[Dict[str, Any]] = None
+    final_vlm_result: Optional[Dict[str, Any]] = None
+    errors: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+    used_final_vlm_recheck: bool = False
 
 SEARCH_JUDGMENT_PROMPT = """\
 You are an academic research assistant. Your task is to analyze whether the existing \
@@ -221,7 +244,8 @@ class ReviewOrchestrator:
         paper_dir: Optional[Path],
         memory: Optional[SessionMemory] = None,
         evidence_dag: Optional[EvidenceDAG] = None,
-    ) -> Tuple[Dict[str, str], List[SectionResult], int, Optional[int], Optional[str], List[str]]:
+        template_guide: Optional[Any] = None,
+    ) -> ReviewOrchestrationResult:
         """
         Run unified review orchestration across reviewer and VLM.
         - **Description**:
@@ -253,12 +277,32 @@ class ReviewOrchestrator:
             - `errors` (List[str]): Orchestration errors
         """
         errors: List[str] = []
+        warnings: List[str] = []
         review_iterations = 0
         target_word_count = None
         pdf_path = None
+        last_vlm_reviewed_pdf_path: Optional[str] = None
+        last_vlm_reviewed_sections_fingerprint: Optional[str] = None
+        final_vlm_result: Optional[Dict[str, Any]] = None
+        used_final_vlm_recheck = False
         last_fingerprint = self.host._executor._get_sections_fingerprint(generated_sections)
         last_compiled_fingerprint = last_fingerprint
         last_vlm_result = None
+
+        def _result() -> ReviewOrchestrationResult:
+            return ReviewOrchestrationResult(
+                generated_sections=generated_sections,
+                sections_results=sections_results,
+                review_iterations=review_iterations,
+                target_word_count=target_word_count,
+                final_pdf_path=pdf_path,
+                final_sections_fingerprint=self.host._executor._get_sections_fingerprint(generated_sections),
+                last_vlm_result=last_vlm_result,
+                final_vlm_result=final_vlm_result,
+                errors=errors,
+                warnings=warnings,
+                used_final_vlm_recheck=used_final_vlm_recheck,
+            )
 
         if enable_review:
             print(f"[MetaDataAgent] Unified Review Loop (max {max_review_iterations} iterations)...")
@@ -435,6 +479,54 @@ class ReviewOrchestrator:
                 print(f"[ReviewLoop] PDF output dir: {iteration_dir}")
                 figure_base_path = getattr(metadata, "materials_root", None) or os.getcwd()
                 figure_paths = self.host._collect_figure_paths(metadata.figures, base_path=figure_base_path)
+                if paper_plan:
+                    generated_sections = self.host._ensure_figures_defined(
+                        generated_sections,
+                        paper_plan,
+                        metadata.figures,
+                        template_guide=template_guide,
+                    )
+                    generated_sections, figure_repair_errors = repair_hardcoded_figure_references(
+                        generated_sections,
+                        paper_plan,
+                    )
+                    generated_sections, float_marker_errors = repair_float_markers(
+                        generated_sections,
+                        paper_plan,
+                    )
+                    generated_sections, non_owner_figure_errors = repair_non_owner_figure_references(
+                        generated_sections,
+                        paper_plan,
+                    )
+                    figure_repair_errors.extend(float_marker_errors)
+                    figure_repair_errors.extend(non_owner_figure_errors)
+                    if figure_repair_errors:
+                        errors.extend(figure_repair_errors)
+                        print(
+                            "[ReviewLoop] Skipping PDF compilation due to hard-coded figure reference errors: "
+                            f"{figure_repair_errors[:2]}"
+                        )
+                        break
+                figure_contract_errors = validate_assigned_figure_labels_and_refs(
+                    generated_sections,
+                    paper_plan,
+                    metadata.figures,
+                ) if paper_plan else []
+                figure_contract_errors.extend(
+                    validate_figure_layout_contract(
+                        generated_sections,
+                        paper_plan,
+                        metadata.figures,
+                        template_guide=template_guide,
+                    ) if paper_plan else []
+                )
+                if figure_contract_errors:
+                    errors.extend(figure_contract_errors)
+                    print(
+                        "[ReviewLoop] Skipping PDF compilation due to figure contract errors: "
+                        f"{figure_contract_errors[:2]}"
+                    )
+                    break
                 pdf_result_path, _, compile_errors, section_errors = await self.host._compile_pdf(
                     generated_sections=generated_sections,
                     template_path=template_path,
@@ -447,6 +539,7 @@ class ReviewOrchestrator:
                     paper_plan=paper_plan,
                     figures=metadata.figures,
                     metadata_tables=metadata.tables,
+                    template_guide=template_guide,
                 )
                 if pdf_result_path:
                     pdf_path = pdf_result_path
@@ -490,12 +583,15 @@ class ReviewOrchestrator:
                         memory=memory,
                     )
                     if last_vlm_result:
+                        last_vlm_reviewed_pdf_path = pdf_path
+                        last_vlm_reviewed_sections_fingerprint = last_compiled_fingerprint
                         print(
                             "[VLMReview] Result: "
                             f"passed={last_vlm_result.get('passed', False)} "
                             f"overflow_pages={last_vlm_result.get('overflow_pages', 0)} "
                             f"needs_trim={last_vlm_result.get('needs_trim', False)} "
                             f"needs_expand={last_vlm_result.get('needs_expand', False)} "
+                            f"needs_layout_repair={last_vlm_result.get('needs_layout_repair', False)} "
                             f"sections={list((last_vlm_result.get('section_recommendations') or {}).keys())}"
                         )
 
@@ -514,11 +610,17 @@ class ReviewOrchestrator:
                                     figures=metadata.figures,
                                 )
                                 if planned_structural_actions:
-                                    self.host._overflow.execute_structural_actions(
+                                    structural_diagnostics = self.host._overflow.execute_structural_actions(
                                         planned_structural_actions,
                                         generated_sections,
                                         section_order,
                                     )
+                                    for diag in structural_diagnostics:
+                                        text = diag.message
+                                        if diag.severity == "error":
+                                            errors.append(text)
+                                        else:
+                                            warnings.append(text)
                                     for sr in sections_results:
                                         if sr.section_type in generated_sections:
                                             sr.latex_content = generated_sections[sr.section_type]
@@ -579,7 +681,11 @@ class ReviewOrchestrator:
                         for fb in vlm_feedbacks:
                             review_result.add_feedback(fb)
 
-                        prefer_vlm = bool(last_vlm_result.get("needs_trim") or last_vlm_result.get("needs_expand"))
+                        prefer_vlm = bool(
+                            last_vlm_result.get("needs_trim")
+                            or last_vlm_result.get("needs_expand")
+                            or last_vlm_result.get("needs_layout_repair")
+                        )
                         merged_seed = self.host._resolver._merge_section_feedbacks(
                             review_result.section_feedbacks,
                             vlm_section_feedbacks,
@@ -884,6 +990,54 @@ class ReviewOrchestrator:
                 final_dir.mkdir(parents=True, exist_ok=True)
                 figure_base_path = getattr(metadata, "materials_root", None) or os.getcwd()
                 figure_paths = self.host._collect_figure_paths(metadata.figures, base_path=figure_base_path)
+                if paper_plan:
+                    generated_sections = self.host._ensure_figures_defined(
+                        generated_sections,
+                        paper_plan,
+                        metadata.figures,
+                        template_guide=template_guide,
+                    )
+                    generated_sections, figure_repair_errors = repair_hardcoded_figure_references(
+                        generated_sections,
+                        paper_plan,
+                    )
+                    generated_sections, float_marker_errors = repair_float_markers(
+                        generated_sections,
+                        paper_plan,
+                    )
+                    generated_sections, non_owner_figure_errors = repair_non_owner_figure_references(
+                        generated_sections,
+                        paper_plan,
+                    )
+                    figure_repair_errors.extend(float_marker_errors)
+                    figure_repair_errors.extend(non_owner_figure_errors)
+                    if figure_repair_errors:
+                        errors.extend(figure_repair_errors)
+                        print(
+                            "[MetaDataAgent] Final pass skipped due to hard-coded figure reference errors: "
+                            f"{figure_repair_errors[:2]}"
+                        )
+                        return _result()
+                figure_contract_errors = validate_assigned_figure_labels_and_refs(
+                    generated_sections,
+                    paper_plan,
+                    metadata.figures,
+                ) if paper_plan else []
+                figure_contract_errors.extend(
+                    validate_figure_layout_contract(
+                        generated_sections,
+                        paper_plan,
+                        metadata.figures,
+                        template_guide=template_guide,
+                    ) if paper_plan else []
+                )
+                if figure_contract_errors:
+                    errors.extend(figure_contract_errors)
+                    print(
+                        "[MetaDataAgent] Final pass skipped due to figure contract errors: "
+                        f"{figure_contract_errors[:2]}"
+                    )
+                    return _result()
                 final_pdf, _, final_errors, _ = await self.host._compile_pdf(
                     generated_sections=generated_sections,
                     template_path=template_path,
@@ -896,17 +1050,41 @@ class ReviewOrchestrator:
                     paper_plan=paper_plan,
                     figures=metadata.figures,
                     metadata_tables=metadata.tables,
+                    template_guide=template_guide,
                 )
                 if final_pdf:
                     pdf_path = final_pdf
                     print(f"[MetaDataAgent] Final pass compiled: {final_pdf}")
+                    final_fp = self.host._executor._get_sections_fingerprint(generated_sections)
+                    if enable_vlm_review:
+                        should_recheck = (
+                            final_pdf != last_vlm_reviewed_pdf_path
+                            or final_fp != last_vlm_reviewed_sections_fingerprint
+                        )
+                        if should_recheck:
+                            used_final_vlm_recheck = True
+                            final_vlm_result = await self.host._call_vlm_review(
+                                pdf_path=final_pdf,
+                                page_limit=target_pages or 8,
+                                template_type=metadata.style_guide or "ICML",
+                                sections_info={
+                                    sr.section_type: {"word_count": sr.word_count}
+                                    for sr in sections_results if sr.word_count
+                                },
+                                memory=memory,
+                            )
+                        else:
+                            final_vlm_result = last_vlm_result
+                        if final_vlm_result and not final_vlm_result.get("passed", True):
+                            errors.append(final_vlm_result.get("summary", "Final VLM layout review failed"))
                 elif final_errors:
                     errors.extend(final_errors)
                     print(f"[MetaDataAgent] Final pass compile errors: {final_errors[:2]}")
             else:
                 print(f"[MetaDataAgent] Final pass: {final_reason}; skipping")
+                final_vlm_result = last_vlm_result
 
-        return generated_sections, sections_results, review_iterations, target_word_count, pdf_path, errors
+        return _result()
 
     # ------------------------------------------------------------------
     # Reference coverage enforcement
@@ -1210,7 +1388,7 @@ class ReviewOrchestrator:
                     if added:
                         added_count += 1
                         title = paper.get("title", "?")
-                        print(f"[PreSearch] Added to ref_pool: [{cite_key}] {title}")
+                        print(f"[PreSearch] Stored unvetted ref_pool context: [{cite_key}] {title}")
 
             except Exception as e:
                 print(f"[PreSearch] Error searching '{query}': {e}")
@@ -1260,6 +1438,12 @@ class ReviewOrchestrator:
                     "section": fig.section,
                     "wide": fig.wide,
                     "file_path": file_path,
+                    "semantic_role": getattr(fig, "semantic_role", ""),
+                    "supplementation_rationale": getattr(fig, "supplementation_rationale", ""),
+                    "supplemental": bool(getattr(fig, "supplemental", False)),
+                    "generated_by": getattr(fig, "generated_by", ""),
+                    "target_type": getattr(fig, "target_type", "") or "",
+                    "support_signals": list(getattr(fig, "support_signals", []) or []),
                 })
 
             tables_info = []
@@ -1472,6 +1656,7 @@ class ReviewOrchestrator:
                 sec: (advice.model_dump() if hasattr(advice, "model_dump") else advice)
                 for sec, advice in (vlm_result.get("section_recommendations", {}) or {}).items()
             },
+            "layout_issues": vlm_result.get("blocking_layout_issues", []) or [],
             "sections": {k: v[:1800] for k, v in generated_sections.items()},
         }
         try:

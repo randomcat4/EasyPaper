@@ -62,6 +62,12 @@ def create_planner_router(agent: "PlannerAgent") -> APIRouter:
                         section=fig.get("section", ""),
                         wide=fig.get("wide", False),
                         file_path=fig.get("file_path", ""),
+                        semantic_role=fig.get("semantic_role") or "",
+                        supplementation_rationale=fig.get("supplementation_rationale") or "",
+                        supplemental=bool(fig.get("supplemental", False)),
+                        generated_by=fig.get("generated_by") or "",
+                        target_type=fig.get("target_type") or "",
+                        support_signals=fig.get("support_signals") or [],
                     ))
                 else:
                     figures.append(fig)

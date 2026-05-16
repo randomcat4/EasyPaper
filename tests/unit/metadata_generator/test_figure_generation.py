@@ -112,7 +112,15 @@ async def test_generated_figure_missing_dependency_raises_runtime_error(
         ],
     )
 
+    real_import = __import__
+
+    def fake_import(name: str, *args: object, **kwargs: object):
+        if name.startswith("academic_dreamer"):
+            raise ImportError("academic_dreamer intentionally unavailable")
+        return real_import(name, *args, **kwargs)
+
     monkeypatch.delitem(sys.modules, "academic_dreamer", raising=False)
+    monkeypatch.setattr("builtins.__import__", fake_import)
 
     with pytest.raises(RuntimeError, match="academic_dreamer"):
         await _call_preprocess(

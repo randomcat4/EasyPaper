@@ -93,11 +93,13 @@ class EvidenceChecker(FeedbackChecker):
                     anchored_claims += 1
                 else:
                     expected = self._resolve_citation_keys(bound_evidence_ids, dag)
+                    prompt_targets = self._resolve_evidence_prompt_targets(bound_evidence_ids, dag)
                     drifted_claims_list.append({
                         "claim_id": claim.node_id,
                         "claim_text": (claim.statement or "")[:100],
                         "section_type": section_type,
                         "expected_evidence": expected,
+                        "expected_evidence_targets": prompt_targets,
                     })
                     section_feedbacks_list.append({
                         "section_type": section_type,
@@ -185,7 +187,10 @@ class EvidenceChecker(FeedbackChecker):
         for eid in evidence_ids:
             ev_node = dag.evidence_nodes.get(eid) if hasattr(dag, "evidence_nodes") else None
 
-            # For LITERATURE nodes, match against the real citation key (source_path)
+            # For LITERATURE nodes, match against the real citation key (source_path).
+            # For figures/tables, source_path is often the LaTeX label
+            # (for example, "fig:abc123") while node_id is an internal DAG id
+            # (for example, "FIG004"). Accept both forms.
             if ev_node and hasattr(ev_node, "node_type"):
                 from ....models.evidence_graph import EvidenceNodeType
                 if ev_node.node_type == EvidenceNodeType.LITERATURE and ev_node.source_path:
@@ -200,6 +205,16 @@ class EvidenceChecker(FeedbackChecker):
                     if cite_key in content:
                         return True
                     continue
+                if ev_node.source_path:
+                    source_ref_pattern = re.compile(
+                        r"\\(?:ref|cref|Cref)\{[^}]*"
+                        + re.escape(ev_node.source_path)
+                        + r"[^}]*\}"
+                    )
+                    if source_ref_pattern.search(content):
+                        return True
+                    if ev_node.source_path in content:
+                        return True
 
             if eid in content:
                 return True
@@ -250,6 +265,33 @@ class EvidenceChecker(FeedbackChecker):
                 resolved.append(eid)
         return resolved
 
+    @staticmethod
+    def _resolve_evidence_prompt_targets(
+        evidence_ids: List[str],
+        dag: Any,
+    ) -> Dict[str, List[str]]:
+        """Split bound evidence into BibTeX citation keys and LaTeX reference targets."""
+        from ....models.evidence_graph import EvidenceNodeType
+
+        targets: Dict[str, List[str]] = {"citation_keys": [], "reference_targets": []}
+        evidence_nodes = getattr(dag, "evidence_nodes", {})
+        for eid in evidence_ids:
+            ev_node = evidence_nodes.get(eid)
+            if (
+                ev_node
+                and getattr(ev_node, "node_type", None) == EvidenceNodeType.LITERATURE
+                and ev_node.source_path
+            ):
+                if ev_node.source_path not in targets["citation_keys"]:
+                    targets["citation_keys"].append(ev_node.source_path)
+                continue
+
+            target = getattr(ev_node, "source_path", "") if ev_node else ""
+            target = target or eid
+            if target not in targets["reference_targets"]:
+                targets["reference_targets"].append(target)
+        return targets
+
     def generate_revision_prompt(
         self,
         section_type: str,
@@ -280,12 +322,23 @@ class EvidenceChecker(FeedbackChecker):
 
         for dc in relevant:
             expected = dc.get("expected_evidence", [])
+            prompt_targets = dc.get("expected_evidence_targets")
+            if not prompt_targets:
+                prompt_targets = {"citation_keys": list(expected), "reference_targets": []}
             parts.append(
                 f"- Claim: \"{dc.get('claim_text', 'unknown')}\"\n"
-                f"  Required citation keys: {expected}\n"
-                f"  Ensure this claim references at least one of the listed keys "
-                f"via \\cite{{}}."
             )
+            if prompt_targets["citation_keys"]:
+                parts.append(
+                    f"  Required citation keys: {prompt_targets['citation_keys']}\n"
+                    f"  Ensure this claim cites at least one listed key via \\cite{{}}."
+                )
+            if prompt_targets["reference_targets"]:
+                parts.append(
+                    f"  Required figure/table/code references: {prompt_targets['reference_targets']}\n"
+                    f"  Ensure this claim references at least one listed target via \\ref{{}}/\\cref{{}} "
+                    "or explicit in-text mention; do not put these targets in \\cite{}."
+                )
 
         parts.append(f"\nCurrent content:\n{current_content}")
         parts.append("\nReturn the revised LaTeX content only.")

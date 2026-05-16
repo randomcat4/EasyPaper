@@ -6,7 +6,18 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional
 
+from .planner_query_policy import (
+    passes_query_quality_gate,
+)
 from .planner_utils import safe_load_json
+
+
+def _passes_query_quality_gate(query: str, paper_title: str, key_points: List[str]) -> bool:
+    return passes_query_quality_gate(
+        query,
+        title=paper_title,
+        concept_anchors=key_points[:6],
+    )
 
 
 def build_context_fallback_payload(
@@ -116,7 +127,19 @@ async def generate_search_queries(
         if data is None:
             raise ValueError("Could not parse JSON object from query generation output")
         queries = data.get("queries", [])
-        return [q for q in queries if isinstance(q, str) and len(q.strip()) > 3]
+        gated = [
+            " ".join(q.split()).strip()
+            for q in queries
+            if isinstance(q, str) and _passes_query_quality_gate(q, paper_title, key_points)
+        ]
+        if len(gated) < len([q for q in queries if isinstance(q, str)]):
+            logger.info(
+                "planner.query_generation_gate section=%s kept=%d raw=%d",
+                section_type,
+                len(gated),
+                len([q for q in queries if isinstance(q, str)]),
+            )
+        return list(dict.fromkeys(gated))
     except Exception as e:
         logger.warning("planner.query_generation_error section=%s: %s", section_type, e)
         return []
@@ -200,7 +223,7 @@ async def filter_papers_by_relevance(
         return filtered
     except Exception as e:
         logger.warning("planner.filter_error section=%s: %s", section_type, e)
-        return papers
+        return []
 
 
 async def score_papers_by_relevance(

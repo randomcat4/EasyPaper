@@ -45,25 +45,45 @@ def ensure_figures_defined(
     generated_sections: Dict[str, str],
     paper_plan: Optional["PaperPlan"],
     figures: Optional[List["FigureSpec"]],
+    template_guide: Optional[Any] = None,
+    column_format: Optional[str] = None,
 ) -> Dict[str, str]:
     if not paper_plan or not figures:
         return generated_sections
 
     figure_map = {fig.id: fig for fig in figures}
-    globally_defined_figs: set = set()
-    globally_used_targets: set = set()
-    all_content = "\n".join(generated_sections.values())
-    target_pattern = r'\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}'
-    for tgt in re.findall(target_pattern, all_content):
-        norm = str(tgt).strip()
-        if norm:
-            globally_used_targets.add(norm)
-            globally_used_targets.add(Path(norm).name)
-            globally_used_targets.add(Path(norm).stem)
-    for fig in figures:
-        fig_pattern = rf'\\begin{{figure\*?}}.*?\\label{{{re.escape(fig.id)}}}.*?\\end{{figure\*?}}'
-        if re.search(fig_pattern, all_content, re.DOTALL):
-            globally_defined_figs.add(fig.id)
+    assigned_figure_ids = {
+        fig_id
+        for section in paper_plan.sections
+        for fig_id in (section.get_figure_ids_to_define() or [])
+        if fig_id
+    }
+
+    if assigned_figure_ids:
+        block_re = re.compile(
+            r"\\begin\{figure\*?\}(?:\[[^\]]*\])?.*?\\end\{figure\*?\}",
+            re.DOTALL,
+        )
+        label_re = re.compile(r"\\label\{([^}]+)\}")
+
+        def _strip_assigned_blocks(content: str) -> str:
+            def _replace(match: re.Match[str]) -> str:
+                block = match.group(0)
+                labels = set(label_re.findall(block))
+                if labels & assigned_figure_ids:
+                    return ""
+                return block
+
+            stripped = block_re.sub(_replace, content or "")
+            return re.sub(r"\n{3,}", "\n\n", stripped).strip()
+
+        for sec_type, content in list(generated_sections.items()):
+            stripped = _strip_assigned_blocks(content)
+            if stripped != content:
+                generated_sections[sec_type] = stripped
+                print(
+                    f"[EnsureFigures] Stripped writer-defined assigned figure block(s) from '{sec_type}'"
+                )
 
     def _split_rendered_blocks(content: str) -> List[str]:
         return [b for b in re.split(r"\n\s*\n", content) if b.strip()]
@@ -74,12 +94,36 @@ def ensure_figures_defined(
             stripped = block.strip()
             if stripped.startswith("\\subsection{"):
                 continue
+            if stripped.startswith("\\begin{figure"):
+                continue
             positions.append(idx)
         return positions
 
-    def _insert_after_block(blocks: List[str], block_idx: int, figure_latex: str) -> str:
+    def _figure_ref_sentence(fig_id: str, fig: "FigureSpec") -> str:
+        caption = re.sub(r"\s+", " ", getattr(fig, "caption", "") or "").strip()
+        caption = normalize_latex_caption_prefixes(f"\\caption{{{caption}}}")
+        caption = caption.removeprefix("\\caption{").removesuffix("}").strip()
+        if caption:
+            return f"Figure~\\ref{{{fig_id}}} summarizes {caption[0].lower() + caption[1:] if len(caption) > 1 else caption.lower()}."
+        return f"Figure~\\ref{{{fig_id}}} summarizes the assigned visual evidence for this section."
+
+    def _body_has_ref(content: str, fig_id: str) -> bool:
+        stripped = re.sub(
+            r'\\begin\{figure\*?\}(?:\[[^\]]*\])?.*?\\end\{figure\*?\}',
+            '',
+            content or "",
+            flags=re.DOTALL,
+        )
+        return bool(re.search(rf'\\(?:ref|autoref|cref|Cref){{{re.escape(fig_id)}}}', stripped))
+
+    def _payload(content: str, fig_id: str, fig: "FigureSpec", figure_latex: str) -> str:
+        if _body_has_ref(content, fig_id):
+            return figure_latex.strip()
+        return f"{_figure_ref_sentence(fig_id, fig)}\n\n{figure_latex.strip()}"
+
+    def _insert_after_block(blocks: List[str], block_idx: int, payload: str) -> str:
         updated = list(blocks)
-        updated.insert(block_idx + 1, figure_latex.strip())
+        updated.insert(block_idx + 1, payload.strip())
         return "\n\n".join(updated)
 
     for section in paper_plan.sections:
@@ -93,22 +137,20 @@ def ensure_figures_defined(
             fig = figure_map.get(fig_id)
             if not fig:
                 continue
-            if fig_id in globally_defined_figs:
-                continue
-            aliases = {fig_id, Path(fig_id).name, Path(fig_id).stem}
-            if getattr(fig, "file_path", ""):
-                fp = str(fig.file_path)
-                aliases.update({Path(fp).name, Path(fp).stem})
-            if any(a for a in aliases if a in globally_used_targets):
-                continue
 
             print(f"[EnsureFigures] Injecting missing figure '{fig_id}' in '{section_type}'")
-            env_name = "figure*" if fig.wide else "figure"
-            width = "\\textwidth" if fig.wide else "0.9\\linewidth"
+            fmt = str(column_format or getattr(template_guide, "column_format", None) or "single").lower()
+            wide_allowed = fmt == "double"
+            planned_wide_figures = {
+                str(fid) for fid in (getattr(paper_plan, "wide_figures", []) or [])
+            }
+            is_planned_wide = fig_id in planned_wide_figures or bool(getattr(fig, "wide", False))
+            env_name = "figure*" if is_planned_wide and wide_allowed else "figure"
+            width = "0.92\\textwidth" if env_name == "figure*" else "0.82\\linewidth"
             caption = normalize_latex_caption_prefixes(f"\\caption{{{fig.caption}}}")
             caption = caption.removeprefix("\\caption{").removesuffix("}")
             figure_latex = f"""
-\\begin{{{env_name}}}[htbp]
+\\begin{{{env_name}}}[tbp]
 \\centering
 \\includegraphics[width={width}]{{{fig_id}}}
 \\caption{{{caption}}}\\label{{{fig_id}}}
@@ -133,15 +175,16 @@ def ensure_figures_defined(
                     break
 
             inserted = False
+            figure_payload = _payload(content, fig_id, fig, figure_latex)
             if anchor_para_idx is not None and anchor_para_idx < len(para_positions):
                 block_idx = para_positions[anchor_para_idx]
-                content = _insert_after_block(blocks, block_idx, figure_latex)
+                content = _insert_after_block(blocks, block_idx, figure_payload)
                 inserted = True
             else:
-                ref_pattern = re.compile(rf'Figure~?\\ref{{{re.escape(fig_id)}}}')
+                ref_pattern = re.compile(rf'\\(?:ref|autoref|cref|Cref){{{re.escape(fig_id)}}}')
                 for para_pos in para_positions:
                     if ref_pattern.search(blocks[para_pos]):
-                        content = _insert_after_block(blocks, para_pos, figure_latex)
+                        content = _insert_after_block(blocks, para_pos, figure_payload)
                         inserted = True
                         break
 
@@ -151,12 +194,12 @@ def ensure_figures_defined(
                     for para_pos in para_positions:
                         block_lower = blocks[para_pos].lower()
                         if any(tok in block_lower for tok in claim_tokens):
-                            content = _insert_after_block(blocks, para_pos, figure_latex)
+                            content = _insert_after_block(blocks, para_pos, figure_payload)
                             inserted = True
                             break
 
             if not inserted:
-                blocks.append(figure_latex.strip())
+                blocks.append(figure_payload)
                 content = "\n\n".join(blocks)
 
             generated_sections[section_type] = content
@@ -330,6 +373,7 @@ def build_typesetter_payload(
     section_order: List[str],
     section_titles: Dict[str, str],
     detected_column_format: str,
+    canonical_bibtex: Optional[str] = None,
 ) -> Dict[str, Any]:
     typesetter_refs = [
         {
@@ -351,6 +395,7 @@ def build_typesetter_payload(
             "column_format": detected_column_format,
         },
         "references": typesetter_refs,
+        "canonical_bibtex": canonical_bibtex,
         "figure_ids": figure_ids,
         "output_dir": str(output_dir),
         "figures_source_dir": figures_source_dir,

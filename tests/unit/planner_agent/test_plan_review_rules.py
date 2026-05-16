@@ -7,9 +7,12 @@ from src.agents.planner_agent.models import (
     ParagraphPlan,
     ParagraphPresentation,
     SectionPlan,
+    FigurePlacement,
     TablePlacement,
 )
+from src.agents.planner_agent.planner_agent import PlannerAgent
 from src.agents.planner_agent.plan_review_rules import (
+    classify_figure_semantics,
     classify_intro_table_semantics,
     deterministic_plan_review_issues,
     is_contribution_summary_paragraph,
@@ -214,6 +217,148 @@ def test_intro_dataset_problem_setup_table_can_be_intro_suitable():
         )
         == "intro_suitable"
     )
+
+
+def test_result_figure_in_method_is_major_issue():
+    plan = PaperPlan(
+        title="Test",
+        sections=[
+            SectionPlan(
+                section_type="method",
+                figures=[FigurePlacement(figure_id="fig:main-results")],
+                paragraphs=[
+                    ParagraphPlan(
+                        key_point="Explain method.",
+                        figures_to_reference=["fig:main-results"],
+                    )
+                ],
+            )
+        ],
+    )
+    provenance = {
+        "fig:main-results": {
+            "caption": "Benchmark accuracy results.",
+            "description": "Performance comparison and ablation results.",
+        }
+    }
+
+    issues = deterministic_plan_review_issues(plan, figure_provenance=provenance)
+
+    assert len(issues) == 1
+    assert issues[0].category == "figure_placement"
+    assert issues[0].severity == "major"
+
+
+def test_method_architecture_figure_with_usage_is_allowed():
+    plan = PaperPlan(
+        title="Test",
+        sections=[
+            SectionPlan(
+                section_type="method",
+                figures=[
+                    FigurePlacement(
+                        figure_id="fig:architecture",
+                        semantic_role="architecture",
+                    )
+                ],
+                paragraphs=[
+                    ParagraphPlan(
+                        key_point="Describe modules.",
+                        figures_to_reference=["fig:architecture"],
+                    )
+                ],
+            )
+        ],
+    )
+    provenance = {
+        "fig:architecture": {
+            "caption": "Architecture overview.",
+            "semantic_role": "architecture",
+            "supplementation_rationale": "Explains the component structure.",
+        }
+    }
+
+    assert deterministic_plan_review_issues(plan, figure_provenance=provenance) == []
+
+
+def test_assigned_figure_without_paragraph_usage_is_major_issue():
+    plan = PaperPlan(
+        title="Test",
+        sections=[
+            SectionPlan(
+                section_type="result",
+                figures=[FigurePlacement(figure_id="fig:curve")],
+                paragraphs=[ParagraphPlan(key_point="Discuss results.")],
+            )
+        ],
+    )
+
+    issues = deterministic_plan_review_issues(plan)
+
+    assert len(issues) == 1
+    assert issues[0].category == "figure_usage"
+    assert issues[0].severity == "major"
+
+
+def test_figure_semantics_uses_supplemental_role_before_result_words():
+    provenance = {
+        "fig:pipeline": {
+            "semantic_role": "pipeline",
+            "caption": "Pipeline overview before results.",
+            "description": "Non-result workflow figure.",
+        }
+    }
+
+    assert (
+        classify_figure_semantics("fig:pipeline", figure_provenance=provenance)
+        == "non_result_visual"
+    )
+
+
+def test_plan_review_preserves_non_result_figure_removed_by_optimizer():
+    previous = PaperPlan(
+        title="Test",
+        sections=[
+            SectionPlan(
+                section_type="method",
+                figures=[
+                    FigurePlacement(
+                        figure_id="fig:supplemental-architecture",
+                        semantic_role="architecture",
+                        is_wide=True,
+                    )
+                ],
+                paragraphs=[ParagraphPlan(key_point="Describe the workflow.")],
+            ),
+            SectionPlan(section_type="result"),
+        ],
+        wide_figures=["fig:supplemental-architecture"],
+    )
+    revised = PaperPlan(
+        title="Test",
+        sections=[
+            SectionPlan(
+                section_type="method",
+                paragraphs=[ParagraphPlan(key_point="Describe the workflow.")],
+            ),
+            SectionPlan(section_type="result"),
+        ],
+    )
+    provenance = {
+        "fig:supplemental-architecture": {
+            "semantic_role": "architecture",
+            "supplemental": True,
+            "supplementation_rationale": "Clarifies the component workflow.",
+        }
+    }
+
+    PlannerAgent._preserve_non_result_figure_assignments(previous, revised, provenance)
+    PlannerAgent._ensure_figure_usage_contracts(revised)
+
+    method = revised.sections[0]
+    assert [fig.figure_id for fig in method.figures] == ["fig:supplemental-architecture"]
+    assert method.paragraphs[0].figures_to_reference == ["fig:supplemental-architecture"]
+    assert revised.wide_figures == ["fig:supplemental-architecture"]
 
 
 def test_dataset_benchmark_statistics_table_is_result_like():

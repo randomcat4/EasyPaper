@@ -40,7 +40,7 @@ class LayoutAction(str, Enum):
     """Discrete structural / LaTeX operations (A_layout)."""
     RESIZE_FIGURE = "resize_figure"
     DOWNGRADE_WIDE = "downgrade_wide"
-    MOVE_FIGURE = "move_figure"
+    MOVE_FIGURE = "move_figure"  # Legacy input only; figure appendix moves are blocked.
     MOVE_TABLE = "move_table"
     CREATE_APPENDIX = "create_appendix"
     FIX_LATEX = "fix_latex"
@@ -127,7 +127,7 @@ _ACTION_CONTRACTS: Dict[str, Dict[str, List[str]]] = {
     },
     "move_figure": {
         "preconditions": ["figure_exists"],
-        "postconditions": ["figure_in_appendix"],
+        "postconditions": ["blocked_warning_emitted"],
     },
     "move_table": {
         "preconditions": ["table_exists"],

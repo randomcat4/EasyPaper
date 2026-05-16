@@ -4,11 +4,22 @@ Overflow manager for metadata-agent structural page-limit mitigation.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from ..vlm_review_agent.models import SECTION_TRIM_PRIORITY
 from ..planner_agent.models import PaperPlan
 from .models import FigureSpec, SpaceEstimate, StructuralAction
+
+
+@dataclass
+class StructuralActionDiagnostic:
+    severity: str
+    action_type: str
+    target_id: str
+    section: str
+    code: str
+    message: str
 
 
 class OverflowManager:
@@ -143,35 +154,10 @@ class OverflowManager:
                     break
 
         if overflow_pages > 1.5 and remaining > 0:
-            if "appendix" not in generated_sections:
-                actions.append(StructuralAction(action_type="create_appendix", estimated_savings=0))
-
             for sec in sorted_sections:
                 est = space_map.get(sec)
                 if not est:
                     continue
-                for fid in est.figure_ids:
-                    move_key = f"move:{fid}"
-                    if move_key in processed_ids:
-                        continue
-                    savings = (
-                        self._ELEMENT_PAGE_COST["figure*"]
-                        if est.wide_figures > 0
-                        else self._ELEMENT_PAGE_COST["figure"]
-                    )
-                    actions.append(
-                        StructuralAction(
-                            action_type="move_figure",
-                            target_id=fid,
-                            section=sec,
-                            estimated_savings=savings,
-                        )
-                    )
-                    processed_ids.add(move_key)
-                    remaining -= savings
-                    print(f"  -> move_figure {fid} from {sec} to appendix (save ~{savings:.1f}p)")
-                    if remaining <= 0:
-                        break
                 if remaining > 0:
                     for tid in est.table_ids:
                         move_key = f"move:{tid}"
@@ -182,6 +168,10 @@ class OverflowManager:
                             if est.wide_tables > 0
                             else self._ELEMENT_PAGE_COST["table"]
                         )
+                        if "appendix" not in generated_sections and not any(
+                            a.action_type == "create_appendix" for a in actions
+                        ):
+                            actions.append(StructuralAction(action_type="create_appendix", estimated_savings=0))
                         actions.append(
                             StructuralAction(
                                 action_type="move_table",
@@ -198,6 +188,12 @@ class OverflowManager:
                 if remaining <= 0:
                     break
 
+        if remaining > 0:
+            print(
+                "[OverflowStrategy] WARNING: unresolved overflow remains after same-section "
+                "figure resizing/downgrading; figure moves to appendix are disabled."
+            )
+
         total_savings = sum(a.estimated_savings for a in actions)
         print(
             f"[OverflowStrategy] Planned {len(actions)} structural actions, "
@@ -209,34 +205,66 @@ class OverflowManager:
         self,
         section_content: str,
         actions: List[StructuralAction],
-    ) -> str:
+        *,
+        column_format: Optional[str] = None,
+    ) -> tuple[str, List[StructuralActionDiagnostic]]:
         modified = section_content
+        diagnostics: List[StructuralActionDiagnostic] = []
 
         for act in actions:
+            target_label = act.target_id
+            block_re = re.compile(
+                r"(\\begin\{figure\*?\}.*?\\label\{"
+                + re.escape(target_label)
+                + r"\}.*?\\end\{figure\*?\})",
+                re.DOTALL,
+            )
+            match = block_re.search(modified)
+            if not match:
+                severity = "error" if act.action_type == "downgrade_wide" else "warning"
+                diagnostics.append(StructuralActionDiagnostic(
+                    severity=severity,
+                    action_type=act.action_type,
+                    target_id=target_label,
+                    section=act.section,
+                    code="target_label_not_found",
+                    message=f"Could not find figure block for label '{target_label}' in section '{act.section}'.",
+                ))
+                continue
+
+            block = match.group(1)
             if act.action_type == "downgrade_wide":
-                modified = modified.replace("\\begin{figure*}", "\\begin{figure}")
-                modified = modified.replace("\\end{figure*}", "\\end{figure}")
+                new_block = block.replace("\\begin{figure*}", "\\begin{figure}")
+                new_block = new_block.replace("\\end{figure*}", "\\end{figure}")
+                new_block = re.sub(
+                    r"\\includegraphics\[([^\]]*?)width\s*=\s*[^,\]\s]+",
+                    lambda m: f"\\includegraphics[{m.group(1)}width=0.82\\linewidth",
+                    new_block,
+                    count=1,
+                )
+                modified = modified[:match.start()] + new_block + modified[match.end():]
                 print(f"  [Structural] Downgraded figure* -> figure for {act.target_id}")
             elif act.action_type == "resize_figure":
                 target_width = act.params.get("width", "0.8\\linewidth")
-                modified = re.sub(
+                new_block = re.sub(
                     r"\\includegraphics\[([^\]]*?)width\s*=\s*\\textwidth",
                     lambda m: f"\\includegraphics[{m.group(1)}width={target_width}",
-                    modified,
+                    block,
                 )
-                modified = re.sub(
+                new_block = re.sub(
                     r"\\includegraphics\[([^\]]*?)width\s*=\s*\\linewidth",
                     lambda m: f"\\includegraphics[{m.group(1)}width={target_width}",
-                    modified,
+                    new_block,
                 )
-                modified = re.sub(
+                new_block = re.sub(
                     r"\\includegraphics\[([^\]]*?)width\s*=\s*\\columnwidth",
                     lambda m: f"\\includegraphics[{m.group(1)}width={target_width}",
-                    modified,
+                    new_block,
                 )
+                modified = modified[:match.start()] + new_block + modified[match.end():]
                 print(f"  [Structural] Resized figures to {target_width} for {act.target_id}")
 
-        return modified
+        return modified, diagnostics
 
     def move_figures_to_appendix(
         self,
@@ -256,6 +284,13 @@ class OverflowManager:
             if act.action_type not in ("move_figure", "move_table"):
                 continue
 
+            if act.action_type == "move_figure":
+                print(
+                    f"  [Structural] WARNING: blocked move_figure {act.target_id}; "
+                    "figures may not be moved to appendix"
+                )
+                continue
+
             sec = act.section
             content = generated_sections.get(sec, "")
             if not content:
@@ -266,12 +301,8 @@ class OverflowManager:
                 print(f"  [Structural] Skipping {target_label} — already in appendix")
                 continue
 
-            if act.action_type == "move_figure":
-                env_names = ["figure\\*", "figure"]
-                ref_text = f"Figure~\\\\ref{{{target_label}}}"
-            else:
-                env_names = ["table\\*", "table"]
-                ref_text = f"Table~\\\\ref{{{target_label}}}"
+            env_names = ["table\\*", "table"]
+            ref_text = f"Table~\\\\ref{{{target_label}}}"
 
             extracted = False
             for env in env_names:
@@ -335,9 +366,12 @@ class OverflowManager:
         actions: List[StructuralAction],
         generated_sections: Dict[str, str],
         section_order: List[str],
-    ) -> None:
+        *,
+        column_format: Optional[str] = None,
+    ) -> List[StructuralActionDiagnostic]:
+        diagnostics: List[StructuralActionDiagnostic] = []
         if not actions:
-            return
+            return diagnostics
 
         print(f"[Structural] Executing {len(actions)} structural actions...")
 
@@ -345,7 +379,14 @@ class OverflowManager:
         if create_actions:
             self.create_appendix_section(generated_sections, section_order)
 
-        move_actions = [a for a in actions if a.action_type in ("move_figure", "move_table")]
+        blocked_figure_moves = [a for a in actions if a.action_type == "move_figure"]
+        for action in blocked_figure_moves:
+            print(
+                f"[Structural] WARNING: ignored move_figure {action.target_id}; "
+                "figure appendix moves are disabled"
+            )
+
+        move_actions = [a for a in actions if a.action_type == "move_table"]
         if move_actions:
             if "appendix" not in generated_sections:
                 self.create_appendix_section(generated_sections, section_order)
@@ -358,6 +399,12 @@ class OverflowManager:
                 by_section.setdefault(action.section, []).append(action)
             for sec, sec_actions in by_section.items():
                 if sec in generated_sections:
-                    generated_sections[sec] = self.resize_figures_in_section(generated_sections[sec], sec_actions)
+                    generated_sections[sec], sec_diagnostics = self.resize_figures_in_section(
+                        generated_sections[sec],
+                        sec_actions,
+                        column_format=column_format,
+                    )
+                    diagnostics.extend(sec_diagnostics)
 
         print("[Structural] All structural actions executed")
+        return diagnostics

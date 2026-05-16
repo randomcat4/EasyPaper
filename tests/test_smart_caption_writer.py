@@ -154,7 +154,7 @@ class TestLLMAssignElements:
         )
         assert "tab:a" in result
 
-    def test_capacity_limit(self):
+    def test_semantic_assignment_does_not_balance_by_capacity(self):
         from src.agents.planner_agent.planner_agent import PlannerAgent
 
         sections = [
@@ -170,7 +170,7 @@ class TestLLMAssignElements:
             llm_response, elements, plan, max_per_section=3,
         )
         result_count = sum(1 for v in result.values() if v == "result")
-        assert result_count <= 3
+        assert result_count == 6
 
     def test_all_elements_assigned(self):
         from src.agents.planner_agent.planner_agent import PlannerAgent
@@ -914,7 +914,7 @@ class TestLLMAllocationIntegration:
         assert "tab:z" in placed
 
     @pytest.mark.asyncio
-    async def test_assign_respects_capacity(self):
+    async def test_assign_preserves_semantic_section_without_capacity_balancing(self):
         from src.agents.planner_agent.planner_agent import PlannerAgent
         from src.agents.planner_agent.models import (
             PaperPlan,
@@ -977,7 +977,7 @@ class TestLLMAllocationIntegration:
         await agent._assign_figure_table_definitions(plan, request, {}, {})
 
         result_sec = next(s for s in plan.sections if s.section_type == "result")
-        assert len(result_sec.tables) <= 3
+        assert len(result_sec.tables) == 6
 
 
 # ============================= PHASE 1: PROMPT CAPTION NORMALIZATION =========
