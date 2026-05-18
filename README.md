@@ -143,7 +143,12 @@ Additional top-level sections:
 
 - `GET /healthz` — health check
 - `GET /config` — current app config
-- `GET /list_agents` — list registered agents and endpoints
+- `GET /list_agents` — list registered agents and their discovery metadata
+- `POST /metadata/generate` — generate a paper from `PaperGenerationRequest`
+- `POST /metadata/generate/stream` — generate with SSE progress events
+- `POST /metadata/prepare-plan` — run planning and return a resumable metadata-agent `PlanResult`
+- `POST /metadata/generate-from-plan/stream` — resume generation from that `PlanResult`
+- `POST /metadata/generate-from-folder` — synthesize `PaperMetaData` from a materials folder
 - Agent-specific routes are registered under `/agent/*` and `/metadata/*`
 
 ## Repository Layout
@@ -152,7 +157,7 @@ Additional top-level sections:
 .
 ├── easypaper/          # Thin SDK package (public API)
 │   ├── __init__.py     # Re-exports: EasyPaper, PaperMetaData, EventType, ...
-│   └── client.py       # EasyPaper class: generate(), generate_stream()
+│   └── client.py       # EasyPaper class: generate(), generate_stream(), generate_metadata_from_folder()
 ├── src/                # Core implementation (agents, config, skills)
 │   ├── main.py         # FastAPI app (server mode entrypoint)
 │   ├── agents/         # Agent implementations (metadata, writer, reviewer, ...)

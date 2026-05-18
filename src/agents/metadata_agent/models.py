@@ -516,6 +516,19 @@ class PlanResult(BaseModel):
     plan_review_iterations: List[Dict[str, Any]] = Field(default_factory=list)
     figure_supplementation_trace: Optional[Dict[str, Any]] = None
 
+    @model_validator(mode="after")
+    def validate_execution_contract(self) -> "PlanResult":
+        """
+        Validate the resumable execution contract for metadata-agent plans.
+
+        ``paper_plan={}`` is reserved for planning-failure payloads and must be
+        paired with at least one error so callers do not accidentally resume from
+        an empty successful plan.
+        """
+        if not self.paper_plan and not self.errors:
+            raise ValueError("paper_plan may be empty only when errors are present")
+        return self
+
 
 class SectionBlueprint(BaseModel):
     """

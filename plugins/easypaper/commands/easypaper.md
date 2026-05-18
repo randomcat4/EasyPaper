@@ -10,7 +10,7 @@ Run the EasyPaper end-to-end paper generation workflow with guided setup and met
    - Check if `pdflatex` command is available
 
 2. **If environment is not ready**:
-   - Use the `setup-environment` skill to automatically:
+   - Use the `easypaper-setup-environment` skill to automatically:
      - Create isolated virtual environment (prefer `uv`, fallback to `venv`)
      - Install easypaper package
      - Check and guide LaTeX installation
@@ -31,11 +31,11 @@ Run the EasyPaper end-to-end paper generation workflow with guided setup and met
      ```
      Key options: `max_figures`, `max_tables`, `vision_enrich_figures` (default True),
      `vision_model`, `max_vision_figures`.
-     See `skills/paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder" for full parameter table and cost-control guidance.
-   - **(B-interactive) Research materials folder, Claude-driven interactive build** → recommend `/easypaper-metadata-build` (or invoke the `interactive-metadata-build` skill directly). Claude walks the folder with its own Read/Glob/Grep tools, asks the user to confirm each field, and saves a `PaperMetaData` JSON that this command can then consume in path (A). Use this when the folder is non-typical, when the user wants to be in the loop, or when other skills (`paperhub-*`, `pdf`, `exa-search`, `sequential-thinking`) should help interpret the materials.
+     See `skills/easypaper-paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder" for full parameter table and cost-control guidance.
+   - **(B-interactive) Research materials folder, Claude-driven interactive build** → recommend `/easypaper-metadata-build` (or invoke the `easypaper-interactive-metadata-build` skill directly). Claude walks the folder with its own Read/Glob/Grep tools, asks the user to confirm each field, and saves a `PaperMetaData` JSON that this command can then consume in path (A). Use this when the folder is non-typical, when the user wants to be in the loop, or when other skills (`paperhub-*`, `pdf`, `exa-search`, `sequential-thinking`) should help interpret the materials.
    - **(C) No metadata yet** → collect interactively (step 4).
 
-4. **Use the `paper-from-metadata` skill** which handles:
+4. **Use the `easypaper-paper-from-metadata` skill** which handles:
    - **Check for existing metadata**: Ask user if they have complete metadata file/JSON
    - **Collect metadata if needed**: If missing or incomplete, interactively collect all required fields:
      - Required: `title`, `idea_hypothesis`, `method`, `data`, `experiments`, `references`

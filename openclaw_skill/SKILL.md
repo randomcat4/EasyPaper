@@ -183,7 +183,7 @@ asyncio.run(main())
 
 The pipeline scans files, extracts fragments, synthesizes prose (`idea_hypothesis`, `method`, `data`, `experiments`), infers `style_guide` / `target_pages` / per-asset `section`, deduplicates and curates figures/tables under the specified caps, and (optionally) enriches figure descriptions via a vision model with disk caching.
 
-For the full parameter reference and cost-control guidance, see `plugins/easypaper/skills/paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder".
+For the full parameter reference and cost-control guidance, see `plugins/easypaper/skills/easypaper-paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder".
 
 ## Key Reference Files
 
@@ -192,15 +192,15 @@ When working with EasyPaper, refer to these files in the repository:
 ### Commands (Workflow Execution)
 
 - [`plugins/easypaper/commands/easypaper.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/commands/easypaper.md) - End-to-end metadata workflow contract
-- [`plugins/easypaper/commands/paper-from-metadata.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/commands/paper-from-metadata.md) - Direct metadata-to-paper generation
-- [`plugins/easypaper/commands/paper-section.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/commands/paper-section.md) - Single section generation
+- [`plugins/easypaper/commands/easypaper-paper-from-metadata.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/commands/easypaper-paper-from-metadata.md) - Direct metadata-to-paper generation
+- [`plugins/easypaper/commands/easypaper-paper-section.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/commands/easypaper-paper-section.md) - Single section generation
 
 ### Skills (Domain Guidance)
 
-- [`plugins/easypaper/skills/setup-environment/SKILL.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/skills/setup-environment/SKILL.md) - Automatic environment setup (Python, LaTeX)
-- [`plugins/easypaper/skills/paper-from-metadata/SKILL.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/skills/paper-from-metadata/SKILL.md) - Full paper generation workflow
-- [`plugins/easypaper/skills/venue-selection/SKILL.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/skills/venue-selection/SKILL.md) - Venue-specific formatting (NeurIPS, ICML, ICLR, ACL, AAAI, COLM, Nature)
-- [`plugins/easypaper/skills/academic-writing-rules/SKILL.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/skills/academic-writing-rules/SKILL.md) - Academic writing and LaTeX conventions
+- [`plugins/easypaper/skills/easypaper-setup-environment/SKILL.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/skills/easypaper-setup-environment/SKILL.md) - Automatic environment setup (Python, LaTeX)
+- [`plugins/easypaper/skills/easypaper-paper-from-metadata/SKILL.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/skills/easypaper-paper-from-metadata/SKILL.md) - Full paper generation workflow
+- [`plugins/easypaper/skills/easypaper-venue-selection/SKILL.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/skills/easypaper-venue-selection/SKILL.md) - Venue-specific formatting (NeurIPS, ICML, ICLR, ACL, AAAI, COLM, Nature)
+- [`plugins/easypaper/skills/easypaper-academic-writing-rules/SKILL.md`](https://github.com/PinkGranite/EasyPaper/blob/master/plugins/easypaper/skills/easypaper-academic-writing-rules/SKILL.md) - Academic writing and LaTeX conventions
 
 ### Configuration and Examples
 

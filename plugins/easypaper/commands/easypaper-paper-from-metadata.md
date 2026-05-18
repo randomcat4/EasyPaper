@@ -11,7 +11,7 @@ Generate a paper directly from metadata using EasyPaper Python SDK.
    )
    ```
    Then skip step 1 and go directly to step 2 with the returned `PaperMetaData`.
-   See `skills/paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder" for the full parameter table, cost-control, and path-handling notes.
+   See `skills/easypaper-paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder" for the full parameter table, cost-control, and path-handling notes.
 
 1. **Recommended**: Have the user prepare a `metadata.json` (see `examples/meta.json` for schema), then load and run:
    - Parse request:
@@ -25,7 +25,7 @@ Generate a paper directly from metadata using EasyPaper Python SDK.
    - Generate: `result = await ep.generate(metadata, **options)`
    - Ensure all paths in the file are absolute (or convert with `Path(...).resolve()`).
 
-2. **Use the `paper-from-metadata` skill** which handles the complete workflow:
+2. **Use the `easypaper-paper-from-metadata` skill** which handles the complete workflow:
    - Check if user has complete metadata (file or JSON object)
    - If missing or incomplete, collect interactively
    - Validate metadata against `examples/meta.json` structure
@@ -62,7 +62,7 @@ If user provides relative paths, convert them to absolute paths using `pathlib.P
 - **Missing required fields**: Skill automatically collects missing information interactively
 - **Invalid metadata format**: Show validation errors and guide user to correct format (reference `examples/meta.json`)
 - **Relative paths detected**: Automatically convert to absolute paths and inform user
-- **Package not installed**: Use `setup-environment` skill first
+- **Package not installed**: Use `easypaper-setup-environment` skill first
 - **Config missing**: Ask user for config path or use default (ensure absolute path)
 
 $ARGUMENTS

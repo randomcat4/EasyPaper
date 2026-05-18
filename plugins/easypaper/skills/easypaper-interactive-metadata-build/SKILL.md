@@ -1,5 +1,5 @@
 ---
-description: Interactively build EasyPaper PaperMetaData from a research-materials folder using Claude Code's own file-investigation tools and other installed skills. Output is a JSON file consumable by the `paper-from-metadata` skill.
+description: Interactively build EasyPaper PaperMetaData from a research-materials folder using Claude Code's own file-investigation tools and other installed skills. Output is a JSON file consumable by the `easypaper-paper-from-metadata` skill.
 ---
 
 Use this skill when the user has a folder of research materials (code, data, PDFs, images, notes, BibTeX) and wants Claude to **co-author** the metadata interactively, instead of running the one-shot SDK pipeline `ep.generate_metadata_from_folder(...)`.
@@ -11,7 +11,7 @@ The two paths are complementary, not redundant:
 | SDK one-shot (`generate_metadata_from_folder`) | EasyPaper internal LLM | None | Batch / CI / regression eval (`run_metadata_e2e_eval.py`) |
 | **This skill** | Claude Code (multi-turn) | High | Single high-value paper, atypical folder, ambiguity that needs user input |
 
-Both paths must produce the **same `PaperMetaData` JSON shape** so the downstream `paper-from-metadata` skill can consume either output unchanged.
+Both paths must produce the **same `PaperMetaData` JSON shape** so the downstream `easypaper-paper-from-metadata` skill can consume either output unchanged.
 
 ## Output contract
 
@@ -45,9 +45,9 @@ Each figure / table object follows the SDK shape:
 
 Tables use the same shape with `id` prefix `tab:h`.
 
-## Path-handling rule (different from `paper-from-metadata`!)
+## Path-handling rule (different from `easypaper-paper-from-metadata`!)
 
-`paper-from-metadata` requires **absolute** paths because it accepts hand-written metadata. This skill writes folder-derived metadata, so it follows the SDK convention instead:
+`easypaper-paper-from-metadata` requires **absolute** paths because it accepts hand-written metadata. This skill writes folder-derived metadata, so it follows the SDK convention instead:
 
 - `materials_root` → **absolute** path (resolved from user input).
 - `figures[].file_path` and `tables[].file_path` → **relative POSIX** paths under `materials_root`. Downstream resolution is done via `materials_root + file_path`. Do NOT convert these to absolute paths.
@@ -266,7 +266,7 @@ Print a summary block:
     ep = EasyPaper(config_path="configs/openrouter.yaml")
     result = await ep.generate(metadata, compile_pdf=True)
     ```
-  - **Claude Code plugin** — `Run /paper-from-metadata and point it at <materials_root>/easypaper_metadata.json`.
+  - **Claude Code plugin** — `Run /easypaper-paper-from-metadata and point it at <materials_root>/easypaper_metadata.json`.
 
 ## Best Practices
 
@@ -279,7 +279,7 @@ Print a summary block:
 ## Error Handling
 
 - Materials root missing → ask for correct absolute path; do not guess.
-- `easypaper` package not importable → invoke the `setup-environment` skill first.
+- `easypaper` package not importable → invoke the `easypaper-setup-environment` skill first.
 - `warm-start` SDK call fails → fall back to `cold` mode and inform the user.
 - Validation fails after Phase 5 → loop back to the specific failing phase; never save a failing metadata.
 - User aborts mid-phase → offer to save a partial draft to `<materials_root>/easypaper_metadata.draft.json` (clearly suffixed) so the next session can resume in `refine` mode.

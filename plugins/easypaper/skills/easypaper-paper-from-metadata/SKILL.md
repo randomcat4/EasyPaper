@@ -143,7 +143,7 @@ Before generating:
 ### Phase 4: Generate Paper
 
 1. **Check environment**:
-   - Ensure easypaper package is installed (use `setup-environment` skill if needed)
+   - Ensure easypaper package is installed (use `easypaper-setup-environment` skill if needed)
    - Check if config file exists or ask user for config path
    - **IMPORTANT**: Config path should be absolute. If relative, convert to absolute.
 
@@ -284,7 +284,7 @@ The metadata should match the structure in `examples/meta.json`, but with **abso
 ## Alternative: Generate Metadata from a Materials Folder
 
 > **Choosing between SDK one-shot and Claude-driven interactive build:**
-> If you want Claude Code to walk the folder with its own tools and co-author the metadata in conversation (with cross-skill help from `paperhub-*`, `pdf`, `exa-search`, `sequential-thinking`), use the dedicated `interactive-metadata-build` skill (slash command `/easypaper-metadata-build`) instead. The interactive skill produces the same `PaperMetaData` JSON shape, so this skill consumes its output without changes.
+> If you want Claude Code to walk the folder with its own tools and co-author the metadata in conversation (with cross-skill help from `paperhub-*`, `pdf`, `exa-search`, `sequential-thinking`), use the dedicated `easypaper-interactive-metadata-build` skill (slash command `/easypaper-metadata-build`) instead. The interactive skill produces the same `PaperMetaData` JSON shape, so this skill consumes its output without changes.
 >
 > The section below describes the **SDK one-shot path**: a single Python call that does everything autonomously, no user dialogue. Best for batch / CI / regression eval.
 
@@ -362,10 +362,9 @@ Unlike hand-written metadata (where all paths must be **absolute**), the folder 
 
 ## Error Handling
 
-- If easypaper package not installed, use `setup-environment` skill
+- If easypaper package not installed, use `easypaper-setup-environment` skill
 - If config file missing, ask user for path or create default (ensure absolute path)
 - If metadata validation fails, show specific errors and ask for corrections
 - If path validation fails (file/directory doesn't exist), show clear error and ask for correct absolute path
 - If generation fails, show error message and suggest fixes
 - If relative path detected, automatically convert to absolute and inform user
-

@@ -70,3 +70,45 @@ class TestSDKMetadataGen:
 
             from src.agents.metadata_agent.models import PaperMetaData
             assert isinstance(result, PaperMetaData)
+
+    @pytest.mark.asyncio
+    async def test_sdk_wrapper_forwards_agent_client_model_and_overrides(self, tmp_path: Path):
+        from easypaper import EasyPaper
+        from src.agents.metadata_agent.models import PaperMetaData
+
+        expected = PaperMetaData(
+            title="Forwarded",
+            idea_hypothesis="h",
+            method="m",
+            data="d",
+            experiments="e",
+        )
+        mock_meta_agent = MagicMock()
+        mock_meta_agent.client = MagicMock()
+        mock_meta_agent.model_name = "test-model"
+
+        with patch("easypaper.client.EasyPaper._build_agents", return_value={"metadata": mock_meta_agent}):
+            ep = EasyPaper(config=_minimal_config())
+
+        with patch(
+            "src.agents.metadata_agent.metadata_generator.generate_metadata_from_folder",
+            new=AsyncMock(return_value=expected),
+        ) as mock_gen:
+            result = await ep.generate_metadata_from_folder(
+                tmp_path,
+                title="Forwarded",
+                style_guide="ICML",
+                template_path="/tmp/template.zip",
+                target_pages=8,
+            )
+
+        assert result is expected
+        mock_gen.assert_awaited_once_with(
+            folder_path=str(tmp_path),
+            llm_client=mock_meta_agent.client,
+            model_name="test-model",
+            title="Forwarded",
+            style_guide="ICML",
+            template_path="/tmp/template.zip",
+            target_pages=8,
+        )

@@ -386,6 +386,41 @@ class MetaDataAgent(ReActAgent):
                 "description": "Generate complete paper from MetaData (5 fields + references)",
             },
             {
+                "path": "/metadata/generate/stream",
+                "method": "POST",
+                "description": "Generate complete paper with SSE progress streaming",
+            },
+            {
+                "path": "/metadata/prepare-plan",
+                "method": "POST",
+                "description": "Run planning phases only and return a resumable PlanResult",
+            },
+            {
+                "path": "/metadata/generate-from-plan/stream",
+                "method": "POST",
+                "description": "Resume generation from a serialized PlanResult with SSE progress",
+            },
+            {
+                "path": "/metadata/generate-from-folder",
+                "method": "POST",
+                "description": "Scan research materials and generate PaperMetaData",
+            },
+            {
+                "path": "/metadata/generate/{task_id}/feedback",
+                "method": "POST",
+                "description": "Submit feedback to an active streaming generation task",
+            },
+            {
+                "path": "/metadata/generate/{task_id}/cancel",
+                "method": "POST",
+                "description": "Cancel an active streaming generation task",
+            },
+            {
+                "path": "/metadata/generate/{task_id}/resume",
+                "method": "POST",
+                "description": "Resume generation from a review checkpoint",
+            },
+            {
                 "path": "/metadata/generate/section",
                 "method": "POST",
                 "description": "Generate a single section (for debugging or incremental generation)",
