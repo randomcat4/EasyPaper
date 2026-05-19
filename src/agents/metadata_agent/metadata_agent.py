@@ -84,7 +84,13 @@ from ..planner_agent.models import (
     PlanRequest,
     calculate_total_words,
 )
-from ..shared.table_converter import convert_tables, inject_float_refs
+from ..shared.table_converter import (
+    build_section_table_preview_documents,
+    collect_table_layout_review_bundle,
+    compile_section_table_preview_documents,
+    convert_tables,
+    inject_float_refs,
+)
 from ..shared.session_memory import SessionMemory, ReviewRecord
 from ..shared.code_context import (
     CodeContextBuilder,
@@ -112,6 +118,7 @@ from .revision_executor import RevisionExecutor
 from .conflict_resolver import ConflictResolver
 from .overflow_manager import OverflowManager
 from .artifact_exporter import ArtifactExporter
+from .table_restructure import run_table_restructure_loop
 from .reporting_helper import ReportingHelper
 from .latex_helpers import (
     collect_figure_paths,
@@ -131,6 +138,7 @@ from .latex_helpers import (
     strip_code_path_references,
     validate_assigned_figure_labels_and_refs,
     validate_figure_layout_contract,
+    validate_table_layout_contract,
     validate_and_fix_citations,
     validate_main_tex_structure,
 )
@@ -189,6 +197,60 @@ from .decomposed_runner import run_decomposed_section_generation
 from ...prompts import PromptLoader as _PromptLoader
 
 _prompt_loader = _PromptLoader()
+
+
+def _layout_issue_to_dict(issue: Any) -> Dict[str, Any]:
+    if hasattr(issue, "model_dump"):
+        return issue.model_dump()
+    if isinstance(issue, dict):
+        return dict(issue)
+    return {"description": str(issue)}
+
+
+def _final_pdf_table_review_payload(
+    *,
+    result: Optional[Dict[str, Any]],
+    pdf_path: Optional[str],
+    source: str,
+    reason: str,
+) -> Dict[str, Any]:
+    if not result:
+        return {
+            "status": "failed",
+            "pdf_path": pdf_path,
+            "source": source,
+            "reason": reason,
+            "all_issues": [],
+            "blocking_issues": [],
+            "warnings": [],
+            "issues": [],
+        }
+    all_issues = [_layout_issue_to_dict(issue) for issue in (result.get("issues") or [])]
+    blocking_issues = [
+        _layout_issue_to_dict(issue)
+        for issue in (result.get("blocking_layout_issues") or [])
+    ]
+    blocking_keys = {
+        json.dumps(issue, sort_keys=True, default=str) for issue in blocking_issues
+    }
+    warnings = [
+        issue
+        for issue in all_issues
+        if json.dumps(issue, sort_keys=True, default=str) not in blocking_keys
+    ]
+    return {
+        "status": "passed" if result.get("passed", False) else "failed",
+        "pdf_path": pdf_path,
+        "source": source,
+        "reason": reason,
+        "all_issues": all_issues,
+        "blocking_issues": blocking_issues,
+        "warnings": warnings,
+        "issues": blocking_issues,
+        "summary": result.get("summary", ""),
+        "passed": bool(result.get("passed", False)),
+        "needs_layout_repair": bool(result.get("needs_layout_repair", False)),
+    }
 
 # Original inline constant kept as fallback
 _GENERATION_SYSTEM_PROMPT_DEFAULT = """\
@@ -1469,6 +1531,23 @@ class MetaDataAgent(ReActAgent):
             if enable_review:
                 await emitter.phase_complete(Phase.REVIEW_LOOP, f"Review completed ({review_iterations} iterations)")
 
+            final_vlm_result_stale = False
+            table_review_bundle: Dict[str, Any] = {
+                "status": "not_run",
+                "reviews": [],
+                "paper_level_findings": [],
+            }
+            table_review_evolution: Dict[str, Any] = {
+                "enabled": bool(getattr(self.tools_config, "table_critic_enabled", False)),
+                "max_iterations": int(
+                    getattr(self.tools_config, "table_critic_max_iterations", 2)
+                ),
+                "final_status": "not_run",
+                "reason": "critic-gated table restructuring was not invoked",
+                "iterations": [],
+            }
+            table_restructure_iterations: List[Dict[str, Any]] = []
+
             if paper_plan:
                 generated_sections = self._ensure_figures_defined(
                     generated_sections,
@@ -1507,6 +1586,46 @@ class MetaDataAgent(ReActAgent):
                 )
                 if figure_contract_errors:
                     errors.extend(figure_contract_errors)
+                table_contract_errors = validate_table_layout_contract(
+                    generated_sections,
+                    paper_plan,
+                    metadata.tables,
+                    template_guide=template_guide,
+                )
+                if table_contract_errors:
+                    errors.extend(table_contract_errors)
+
+            table_review_bundle = collect_table_layout_review_bundle(
+                generated_sections,
+                paper_plan=paper_plan,
+                tables=metadata.tables,
+            )
+            table_restructure_result = await run_table_restructure_loop(
+                client=self.client,
+                model_name=self.model_name,
+                generated_sections=generated_sections,
+                converted_tables=converted_tables,
+                table_review_bundle=table_review_bundle,
+                enabled=bool(getattr(self.tools_config, "table_critic_enabled", False)),
+                max_iterations=int(getattr(self.tools_config, "table_critic_max_iterations", 2)),
+            )
+            table_review_evolution = table_restructure_result.evolution
+            table_restructure_iterations = table_restructure_result.iterations
+            if table_restructure_result.approved_rewrite_count:
+                generated_sections = table_restructure_result.generated_sections
+                converted_tables = table_restructure_result.converted_tables
+                pdf_path = None
+                final_vlm_result_stale = True
+                table_review_bundle = collect_table_layout_review_bundle(
+                    generated_sections,
+                    paper_plan=paper_plan,
+                    tables=metadata.tables,
+                )
+                sync_sections_results_and_memory(
+                    generated_sections=generated_sections,
+                    sections_results=sections_results,
+                    memory=memory,
+                )
 
             figure_page_warnings = self._detect_contextless_figure_pages(
                 pdf_path=pdf_path,
@@ -1618,6 +1737,126 @@ class MetaDataAgent(ReActAgent):
                     generated_sections=generated_sections,
                     citation_audit=citation_audit_payload,
                     citation_audit_markdown=citation_audit_markdown,
+                )
+                table_review_bundle = collect_table_layout_review_bundle(
+                    generated_sections,
+                    paper_plan=paper_plan,
+                    tables=metadata.tables,
+                )
+                table_rendered_review_enabled = bool(
+                    getattr(self.tools_config, "table_rendered_review_enabled", False)
+                )
+                final_pdf_table_review = {
+                    "status": "not_run",
+                    "pdf_path": pdf_path,
+                    "reason": "final rendered table-specific VLM review was not enabled",
+                    "all_issues": [],
+                    "blocking_issues": [],
+                    "warnings": [],
+                    "issues": [],
+                }
+                if table_rendered_review_enabled:
+                    existing_vlm_result = (
+                        orchestration_result.final_vlm_result
+                        or orchestration_result.last_vlm_result
+                    ) if not final_vlm_result_stale else None
+                    if existing_vlm_result:
+                        final_pdf_table_review = _final_pdf_table_review_payload(
+                            result=existing_vlm_result,
+                            pdf_path=pdf_path,
+                            source="vlm_review",
+                            reason="reused final VLM layout review result",
+                        )
+                    elif not pdf_path:
+                        final_pdf_table_review = {
+                            "status": "not_run",
+                            "pdf_path": None,
+                            "reason": (
+                                "no final PDF available for rendered table review"
+                                if not final_vlm_result_stale
+                                else "table rewrite invalidated cached VLM review and final PDF is unavailable"
+                            ),
+                            "all_issues": [],
+                            "blocking_issues": [],
+                            "warnings": [],
+                            "issues": [],
+                        }
+                    elif self._vlm_reviewer is None:
+                        final_pdf_table_review = {
+                            "status": "skipped",
+                            "pdf_path": pdf_path,
+                            "reason": "VLM Review Agent not available",
+                            "all_issues": [],
+                            "blocking_issues": [],
+                            "warnings": [],
+                            "issues": [],
+                        }
+                    else:
+                        rendered_vlm_result = await self._call_vlm_review(
+                            pdf_path=pdf_path,
+                            page_limit=target_pages or 8,
+                            template_type=getattr(template_guide, "template_type", "ICML"),
+                            sections_info={
+                                r.section_type: {"word_count": r.word_count}
+                                for r in sections_results
+                            },
+                            memory=memory,
+                        )
+                        if rendered_vlm_result:
+                            final_pdf_table_review = _final_pdf_table_review_payload(
+                                result=rendered_vlm_result,
+                                pdf_path=pdf_path,
+                                source="vlm_review",
+                                reason="ran final rendered VLM layout review",
+                            )
+                        else:
+                            final_pdf_table_review = {
+                                "status": "failed",
+                                "pdf_path": pdf_path,
+                                "reason": "final rendered VLM layout review returned no result",
+                                "all_issues": [],
+                                "blocking_issues": [],
+                                "warnings": [],
+                                "issues": [],
+                            }
+                section_preview_docs = build_section_table_preview_documents(
+                    generated_sections,
+                    column_format=getattr(template_guide, "column_format", "single"),
+                )
+                section_preview_artifacts = {
+                    section: {"tex": tex}
+                    for section, tex in section_preview_docs.items()
+                }
+                if section_preview_docs:
+                    preview_compile_dir = (
+                        paper_dir / "analysis" / "tables" / "section_preview"
+                    )
+                    compile_results = compile_section_table_preview_documents(
+                        section_preview_docs,
+                        output_dir=str(preview_compile_dir),
+                        max_passes=2,
+                        timeout_seconds=60,
+                    )
+                    for section, result in compile_results.items():
+                        section_preview_artifacts.setdefault(section, {})
+                        section_preview_artifacts[section].update(
+                            {
+                                "tex_path": str(result.get("tex_path") or ""),
+                                "pdf_path": str(result.get("pdf_path") or ""),
+                                "compile_success": bool(result.get("success")),
+                                "compile_errors": result.get("errors") or [],
+                                "compile_warnings": result.get("warnings") or [],
+                            }
+                        )
+                self._artifacts.export_table_artifacts(
+                    paper_dir=paper_dir,
+                    table_review=table_review_bundle,
+                    table_review_evolution=table_review_evolution,
+                    restructure_iterations=table_restructure_iterations,
+                    section_preview_artifacts=section_preview_artifacts,
+                    final_pdf_table_review={
+                        **final_pdf_table_review,
+                    },
                 )
                 self._artifacts.export_trace_artifacts(
                     paper_dir=paper_dir,
@@ -2294,12 +2533,16 @@ class MetaDataAgent(ReActAgent):
 
             from ..shared.table_converter import (
                 add_adjustbox_safety,
+                rebalance_adjacent_table_star_floats,
                 smart_promote_wide_tables,
             )
             # Promote wide tables to table* only in double-column templates
             if detected_column_format == "double":
                 for sec_type in list(generated_sections.keys()):
                     generated_sections[sec_type] = smart_promote_wide_tables(
+                        generated_sections[sec_type]
+                    )
+                    generated_sections[sec_type] = rebalance_adjacent_table_star_floats(
                         generated_sections[sec_type]
                     )
             # Always apply adjustbox safety to prevent overflow in any layout

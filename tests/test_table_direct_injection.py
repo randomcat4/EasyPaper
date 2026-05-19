@@ -690,3 +690,50 @@ class TestDirectInjectionPipeline:
         assert "state-of-the-art results" in result
         assert "outperform Flamingo by 8.7%" in result
         assert "Table~\\ref{tab:r1}" in result
+
+    def test_injected_section_content_can_build_joint_preview(self):
+        """Injected section output should be previewable as full section content."""
+        from src.agents.shared.table_converter import (
+            build_section_table_preview_documents,
+            inject_tables,
+        )
+
+        content = (
+            "Table~\\ref{tab:a} summarizes accuracy and Table~\\ref{tab:b} summarizes efficiency.\n"
+            "The prose between the tables should remain part of the section preview."
+        )
+        converted = {
+            "tab:a": (
+                "\\begin{table}[htbp]\n"
+                "\\caption{Accuracy}\\label{tab:a}\n"
+                "\\begin{tabular}{lc}\nA & B\\\\\n\\end{tabular}\n"
+                "\\end{table}"
+            ),
+            "tab:b": (
+                "\\begin{table*}[htbp]\n"
+                "\\caption{Efficiency}\\label{tab:b}\n"
+                "\\begin{tabular}{lcc}\nA & B & C\\\\\n\\end{tabular}\n"
+                "\\end{table*}"
+            ),
+        }
+        tables = [
+            _make_table_spec("tab:a", caption="Accuracy"),
+            _make_table_spec("tab:b", caption="Efficiency"),
+        ]
+        section_plan = _make_section_plan(
+            tables=[
+                _make_table_placement("tab:a"),
+                _make_table_placement("tab:b"),
+            ],
+            tables_to_define=["tab:a", "tab:b"],
+        )
+
+        injected = inject_tables(content, section_plan, tables, converted)
+        previews = build_section_table_preview_documents({"result": injected})
+
+        assert "result" in previews
+        assert "summarizes accuracy" in previews["result"]
+        assert "section preview" in previews["result"].lower()
+        assert previews["result"].count("\\begin{table") == 2
+        assert "\\label{tab:a}" in previews["result"]
+        assert "\\label{tab:b}" in previews["result"]

@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -28,6 +29,8 @@ class ArtifactExporter:
         "analysis/review",
         "analysis/references",
         "analysis/code_context",
+        "analysis/tables",
+        "analysis/tables/section_preview",
         "logs/traces",
     )
     _MANIFEST_MAX_HASH_BYTES = 2 * 1024 * 1024
@@ -188,6 +191,77 @@ class ArtifactExporter:
             "iterations": compact_iterations,
         }
         cls.write_json_file(planning_dir / "paper_plan_evolution.json", compact)
+
+    @classmethod
+    def export_table_artifacts(
+        cls,
+        paper_dir: Path,
+        *,
+        table_review: Optional[Dict[str, Any]] = None,
+        table_review_evolution: Optional[Dict[str, Any]] = None,
+        restructure_iterations: Optional[List[Dict[str, Any]]] = None,
+        section_preview_artifacts: Optional[Dict[str, Dict[str, Any]]] = None,
+        final_pdf_table_review: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """
+        Persist durable table-analysis artifacts under ``analysis/tables``.
+
+        Generation helpers may create raw records or temporary preview files, but
+        this exporter owns final naming and registration of the durable artifact
+        tree.
+        """
+        tables_dir = paper_dir / "analysis" / "tables"
+        preview_dir = tables_dir / "section_preview"
+        preview_dir.mkdir(parents=True, exist_ok=True)
+
+        if table_review is not None:
+            cls.write_json_file(tables_dir / "table_review.json", table_review)
+        if table_review_evolution is not None:
+            cls.write_json_file(
+                tables_dir / "table_review_evolution.json",
+                table_review_evolution,
+            )
+        if final_pdf_table_review is not None:
+            cls.write_json_file(
+                tables_dir / "final_pdf_table_review.json",
+                final_pdf_table_review,
+            )
+
+        for raw_iter in restructure_iterations or []:
+            if not isinstance(raw_iter, dict):
+                continue
+            iteration = int(raw_iter.get("iteration", 1) or 1)
+            prefix = tables_dir / f"table_restructure.review_{iteration:02d}"
+            if "before" in raw_iter:
+                cls.write_json_file(Path(f"{prefix}.before.json"), raw_iter["before"])
+            if "issues" in raw_iter:
+                cls.write_json_file(Path(f"{prefix}.issues.json"), raw_iter["issues"])
+            if "after" in raw_iter:
+                cls.write_json_file(Path(f"{prefix}.after.json"), raw_iter["after"])
+
+        for section, artifacts in (section_preview_artifacts or {}).items():
+            if not isinstance(artifacts, dict):
+                continue
+            safe_section = "".join(
+                ch if ch.isalnum() or ch in {"_", "-"} else "_"
+                for ch in str(section or "section")
+            ) or "section"
+            for key, suffix in (("tex_path", ".tex"), ("pdf_path", ".pdf")):
+                src = artifacts.get(key)
+                if not src:
+                    continue
+                src_path = Path(src)
+                if not src_path.exists():
+                    continue
+                dest = preview_dir / f"{safe_section}{suffix}"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if src_path.resolve() != dest.resolve():
+                    shutil.copyfile(src_path, dest)
+            if artifacts.get("tex") is not None:
+                cls.write_text_file(
+                    preview_dir / f"{safe_section}.tex",
+                    str(artifacts.get("tex") or ""),
+                )
 
     @classmethod
     def export_generation_core_artifacts(

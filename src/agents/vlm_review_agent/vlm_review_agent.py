@@ -47,7 +47,16 @@ Identify:
 2. **Content Boundary**: Does any text or figure extend beyond the normal margins?
 3. **Blank Spaces**: List any significant empty areas (location and size)
 4. **Layout Issues**: Identify widows (single line at top), orphans (single line at bottom), 
-   badly placed figures/tables, or equations that overflow margins
+   badly placed figures/tables, or equations that overflow margins. For tables,
+   explicitly flag wrong single-column vs double-column span, unreadable font
+   shrinkage, visibly oversized table fonts caused by forced scaling, inconsistent
+   font size across adjacent tables, caption/body overlap, table/body overlap, and
+   margin overflow. Also flag a float-only or mostly blank page that contains
+   only one or more tables with large unused whitespace as table_float_page. A
+   table with font much larger than surrounding body text or neighboring tables
+   is a layout defect even when it does not overflow.
+   Use high severity only for defects a senior researcher would reject in a
+   submitted paper; use medium/low for refinements or uncertain observations.
 5. **Page Type**: Determine if this page contains bibliography/references or appendix content
 6. **Body Content Ratio**: Estimate what percentage (0-100) of this page is MAIN BODY content
    (title, abstract, introduction, methods, experiments, results, discussion, conclusion).
@@ -60,7 +69,7 @@ Return ONLY this JSON structure:
     "fill_percentage": <0-100>,
     "is_overflow": <true if content beyond margins>,
     "blank_spaces": [{"location": "<top/bottom/left/right/center>", "size": "<small/medium/large>"}],
-    "layout_issues": [{"type": "<widow/orphan/bad_figure/equation_overflow>", "description": "<details>", "severity": "<low/medium/high>"}],
+    "layout_issues": [{"type": "<widow/orphan/bad_figure/bad_table/table_wrong_span/table_unreadable_shrinkage/table_oversized_font/table_font_inconsistent/table_caption_overlap/table_margin_overflow/table_float_page/equation_overflow>", "description": "<details>", "severity": "<low/medium/high>"}],
     "is_references_page": <true if this page contains bibliography/references>,
     "is_appendix_page": <true if this page is part of an appendix section (look for "Appendix" heading or "A.", "B." style section numbering)>,
     "body_content_percentage": <0-100, percentage of page area occupied by main body content (not references, not appendix)>
@@ -83,7 +92,7 @@ Return ONLY this JSON:
     "fill_percentage": <0-100>,
     "is_overflow": <true if content beyond margins>,
     "blank_spaces": [{"location": "<top/bottom/left/right/center>", "size": "<small/medium/large>"}],
-    "layout_issues": [{"type": "<widow/orphan/bad_figure/equation_overflow>", "description": "<details>", "severity": "<low/medium/high>"}],
+    "layout_issues": [{"type": "<widow/orphan/bad_figure/bad_table/table_float_page/equation_overflow>", "description": "<details>", "severity": "<low/medium/high>"}],
     "is_references_page": <true if this page contains bibliography/references>,
     "is_appendix_page": <true if this page is part of an appendix section>,
     "body_content_percentage": <0-100, percentage of page area occupied by main body content>,
@@ -536,6 +545,36 @@ class VLMReviewAgent(BaseAgent):
 
     def _is_blocking_layout_issue(self, issue: LayoutIssue) -> bool:
         description = (issue.description or "").lower()
+        if issue.issue_type in {
+            IssueType.TABLE_WRONG_SPAN,
+            IssueType.TABLE_UNREADABLE_SHRINKAGE,
+            IssueType.TABLE_CAPTION_OVERLAP,
+            IssueType.TABLE_MARGIN_OVERFLOW,
+            IssueType.TABLE_FLOAT_PAGE,
+        }:
+            return issue.severity in {IssueSeverity.HIGH, IssueSeverity.CRITICAL}
+        if issue.issue_type in {
+            IssueType.TABLE_OVERSIZED_FONT,
+            IssueType.TABLE_FONT_INCONSISTENT,
+        }:
+            layout_conflict_terms = (
+                "unreadable",
+                "illegible",
+                "overlap",
+                "occlusion",
+                "occlude",
+                "collision",
+                "overflow",
+                "outside margin",
+                "beyond margin",
+                "clipped",
+                "caption",
+                "surrounding content",
+                "cannot read",
+            )
+            return issue.severity in {IssueSeverity.HIGH, IssueSeverity.CRITICAL} and any(
+                term in description for term in layout_conflict_terms
+            )
         if issue.issue_type in {IssueType.MARGIN_VIOLATION, IssueType.EQUATION_OVERFLOW}:
             return issue.severity in {IssueSeverity.HIGH, IssueSeverity.CRITICAL}
         if issue.issue_type in {IssueType.BAD_FIGURE, IssueType.BAD_TABLE, IssueType.BAD_BREAK}:

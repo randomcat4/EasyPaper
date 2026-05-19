@@ -111,6 +111,20 @@ class TestTableAnalyzer:
         result = TableAnalyzer.analyze(CSV_TAB5)
         assert result.col_count == 14
 
+    def test_low_density_seven_column_table_is_not_forced_full_width(self):
+        """Seven short columns should remain moderate, avoiding float-only pages."""
+        from src.agents.shared.table_converter import TableAnalyzer
+
+        content = """\
+Category,Win,Lose,Rate,Win,Lose,Rate
+Revise meta,94,6,0.94,86,14,0.86
+only Column,74,26,0.74,89,11,0.89
+"""
+        result = TableAnalyzer.analyze(content)
+
+        assert result.col_count == 7
+        assert result.estimated_width_class == "medium"
+
     def test_large_csv_row_count(self):
         """tab_5 has 14 data rows (including 2 sub-header rows)."""
         from src.agents.shared.table_converter import TableAnalyzer
@@ -285,6 +299,28 @@ class TestBuildConversionPrompt:
         )
         assert "tiny" in prompt.lower() or "small" in prompt.lower() or "scriptsize" in prompt.lower()
 
+    def test_prompt_uses_small_not_scriptsize_for_nine_short_columns(self):
+        from src.agents.shared.table_converter import (
+            TableAnalyzer, build_conversion_prompt,
+        )
+
+        csv_table = """\
+Category.Category,Deletion.char,Deletion.word,Segmentation.over,Segmentation.under,Transposition.char,Transposition.word,Substitution.char,Insertion.char
+Ratio,0.07,0.02,0.05,0.05,0.05,0.02,0.05,0.05
+"""
+        structure = TableAnalyzer.analyze(csv_table)
+        prompt = build_conversion_prompt(
+            label="tab:prop",
+            caption="Contaminated Proportion",
+            content=csv_table,
+            structure=structure,
+            column_format="double",
+        )
+
+        assert "Use \\small inside the table" in prompt
+        assert "Use \\scriptsize inside the table" not in prompt
+        assert "small or \\scriptsize" not in prompt
+
     def test_prompt_subgroup_rows_guidance(self):
         """Tables with sub-group rows should get \\midrule guidance."""
         from src.agents.shared.table_converter import (
@@ -453,7 +489,7 @@ A & B \\
         assert r"\label{tab:test}" in fixed
 
     def test_auto_fix_resizebox_for_wide_table(self):
-        """Wide table in double-column format should get \\resizebox wrap."""
+        """Wide table in double-column format should get max-width guard."""
         from src.agents.shared.table_converter import (
             TableValidator, TableStructure,
         )
@@ -465,7 +501,8 @@ A & B \\
             LATEX_WIDE_NO_RESIZE, structure, "tab:retrieval",
             column_format="double",
         )
-        assert r"\resizebox" in fixed
+        assert r"\adjustbox{max width=\textwidth,center}" in fixed
+        assert r"\resizebox" not in fixed
 
     def test_validation_result_type(self):
         """validate should return a ValidationResult."""
@@ -492,7 +529,7 @@ A & B \\
 
 
 class TestSmartPromoteWideTables:
-    """Phase 4: Smart width-aware table promotion and resizebox wrapping."""
+    """Phase 4: Smart width-aware table promotion and max-width wrapping."""
 
     def test_narrow_table_unchanged(self):
         """3-column table with short content should not be promoted."""
@@ -516,7 +553,7 @@ class TestSmartPromoteWideTables:
         assert "\\resizebox" not in result
 
     def test_very_wide_table_promoted_and_resized(self):
-        """14-column table should be promoted to table* and get resizebox."""
+        """14-column table should be promoted to table* and get adjustbox."""
         from src.agents.shared.table_converter import smart_promote_wide_tables
         cols = " & ".join([f"C{i}" for i in range(14)])
         data = " & ".join(["1"] * 14)
@@ -536,10 +573,11 @@ class TestSmartPromoteWideTables:
         result = smart_promote_wide_tables(content)
         assert "\\begin{table*}" in result
         assert "\\end{table*}" in result
-        assert "\\resizebox" in result
+        assert "\\adjustbox{max width=\\textwidth,center}" in result
+        assert "\\resizebox" not in result
 
     def test_medium_table_gets_resizebox_only(self):
-        """6-column table should get resizebox but NOT promoted to table*."""
+        """6-column table should get max-width guard but NOT promoted to table*."""
         from src.agents.shared.table_converter import smart_promote_wide_tables
         content = (
             "\\begin{table}[htbp]\n"
@@ -557,10 +595,11 @@ class TestSmartPromoteWideTables:
         result = smart_promote_wide_tables(content)
         assert "\\begin{table}" in result
         assert "table*" not in result
-        assert "\\resizebox" in result
+        assert "\\adjustbox{max width=\\columnwidth,center}" in result
+        assert "\\resizebox" not in result
 
     def test_existing_table_star_gets_resizebox(self):
-        """table* that already exists should get resizebox if wide."""
+        """table* that already exists should get adjustbox if wide."""
         from src.agents.shared.table_converter import smart_promote_wide_tables
         content = (
             "\\begin{table*}[htbp]\n"
@@ -577,10 +616,100 @@ class TestSmartPromoteWideTables:
         )
         result = smart_promote_wide_tables(content)
         assert "\\begin{table*}" in result
-        assert "\\resizebox" in result
+        assert "\\adjustbox{max width=\\textwidth,center}" in result
+        assert "\\resizebox" not in result
+
+    def test_low_density_table_star_does_not_get_textwidth_resizebox(self):
+        """Low-density table* should not be upscaled to full page width."""
+        from src.agents.shared.table_converter import smart_promote_wide_tables
+
+        content = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Win rate.}\\label{tab:win}\n"
+            "\\begin{tabular}{lcccccc}\n"
+            "\\toprule\n"
+            "Category & A & B & C & D & E & F \\\\\n"
+            "\\midrule\n"
+            "Revise meta & 94 & 6 & 0.94 & 86 & 14 & 0.86 \\\\\n"
+            "\\bottomrule\n"
+            "\\end{tabular}\n"
+            "\\end{table*}"
+        )
+
+        result = smart_promote_wide_tables(content)
+
+        assert "\\begin{table*}" in result
+        assert "\\small" in result
+        assert "\\resizebox{\\textwidth}{!}" not in result
+
+    def test_rebalance_demotes_adjacent_low_density_table_star(self):
+        """A moderate table* after a genuinely wide table* should be demoted."""
+        from src.agents.shared.table_converter import rebalance_adjacent_table_star_floats
+
+        wide = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\scriptsize\n"
+            "\\caption{Wide.}\\label{tab:wide}\n"
+            "\\adjustbox{max width=\\textwidth,center}{\n"
+            "\\begin{tabular}{lccccccccccccc}\n"
+            "\\toprule\n"
+            "M & A & B & C & D & E & F & G & H & I & J & K & L & Avg \\\\\n"
+            "\\bottomrule\n"
+            "\\end{tabular}\n"
+            "}\n"
+            "\\end{table*}"
+        )
+        moderate = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\small\n"
+            "\\caption{Win rate.}\\label{tab:win}\n"
+            "\\adjustbox{max width=\\textwidth,center}{\n"
+            "\\begin{tabular}{lcccccc}\n"
+            "\\toprule\n"
+            "Category & Win & Lose & Rate & Win & Lose & Rate \\\\\n"
+            "\\bottomrule\n"
+            "\\end{tabular}\n"
+            "}\n"
+            "\\end{table*}"
+        )
+
+        result = rebalance_adjacent_table_star_floats(wide + "\n\n" + moderate)
+
+        assert result.count("\\begin{table*}") == 1
+        assert "\\begin{table}[htbp]" in result
+        assert "max width=\\columnwidth" in result
+
+    def test_low_density_table_star_existing_textwidth_resizebox_is_normalized(self):
+        """Existing full-width resizebox on low-density table* should be de-upscaled."""
+        from src.agents.shared.table_converter import smart_promote_wide_tables
+
+        content = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\small\n"
+            "\\caption{Win rate.}\\label{tab:win}\n"
+            "\\resizebox{\\textwidth}{!}{\n"
+            "\\begin{tabular}{lcccccc}\n"
+            "\\toprule\n"
+            "Category & A & B & C & D & E & F \\\\\n"
+            "\\midrule\n"
+            "Revise meta & 94 & 6 & 0.94 & 86 & 14 & 0.86 \\\\\n"
+            "\\bottomrule\n"
+            "\\end{tabular}\n"
+            "}\n"
+            "\\end{table*}"
+        )
+
+        result = smart_promote_wide_tables(content)
+
+        assert "\\resizebox{\\textwidth}{!}" not in result
+        assert "\\adjustbox{max width=\\textwidth,center}" in result
 
     def test_already_resized_table_not_double_wrapped(self):
-        """Table already with \\resizebox should not be wrapped again."""
+        """Table already with \\resizebox should be normalized, not double wrapped."""
         from src.agents.shared.table_converter import smart_promote_wide_tables
         content = (
             "\\begin{table*}[htbp]\n"
@@ -598,10 +727,11 @@ class TestSmartPromoteWideTables:
             "\\end{table*}"
         )
         result = smart_promote_wide_tables(content)
-        assert result.count("\\resizebox") == 1
+        assert "\\resizebox" not in result
+        assert result.count("\\adjustbox") == 1
 
     def test_wide_content_narrow_cols_gets_resizebox(self):
-        """4-col table with very wide content should get resizebox."""
+        """4-col table with very wide content should get max-width guard."""
         from src.agents.shared.table_converter import smart_promote_wide_tables
         content = (
             "\\begin{table}[htbp]\n"
@@ -619,7 +749,8 @@ class TestSmartPromoteWideTables:
             "\\end{table}"
         )
         result = smart_promote_wide_tables(content)
-        assert "\\resizebox" in result
+        assert "\\adjustbox{max width=\\textwidth,center}" in result
+        assert "\\resizebox" not in result
 
     def test_p_columns_counted_correctly(self):
         """Columns with p{width} specs should be counted."""
@@ -638,7 +769,8 @@ class TestSmartPromoteWideTables:
             "\\end{table}"
         )
         result = smart_promote_wide_tables(content)
-        assert "\\resizebox" in result
+        assert "\\adjustbox{max width=\\columnwidth,center}" in result
+        assert "\\resizebox" not in result
 
     def test_scriptsize_for_very_wide(self):
         """14+ column tables should get \\scriptsize font."""
@@ -680,7 +812,8 @@ class TestPhase3EnhancedWidthAndAdjustbox:
             "\\end{table}"
         )
         result = smart_promote_wide_tables(content)
-        assert "\\resizebox" in result
+        assert "\\adjustbox{max width=\\columnwidth,center}" in result
+        assert "\\resizebox" not in result
 
     def test_multicolumn_span_triggers_resize(self):
         from src.agents.shared.table_converter import smart_promote_wide_tables
@@ -696,7 +829,8 @@ class TestPhase3EnhancedWidthAndAdjustbox:
             "\\end{table}"
         )
         result = smart_promote_wide_tables(content)
-        assert "\\resizebox" in result
+        assert "\\adjustbox{max width=\\columnwidth,center}" in result
+        assert "\\resizebox" not in result
 
     def test_add_adjustbox_wraps_plain_tabular(self):
         from src.agents.shared.table_converter import add_adjustbox_safety
@@ -746,6 +880,308 @@ class TestPhase3EnhancedWidthAndAdjustbox:
         out = add_adjustbox_safety(latex)
         assert "\\adjustbox" in out
         assert "max width=\\textwidth" in out
+
+
+class TestCanonicalTableReviewContract:
+    """Deterministic table-review contract and restructuring fallback coverage."""
+
+    def test_analyze_table_latex_contract_emits_canonical_fields(self):
+        from src.agents.shared.table_converter import (
+            TABLE_ACTIONABILITIES,
+            TABLE_SEVERITIES,
+            analyze_table_latex_contract,
+        )
+
+        latex = (
+            "\\begin{table}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Small results}\\label{tab:small}\n"
+            "\\begin{tabular}{lc}\n"
+            "\\toprule\n"
+            "Model & Score \\\\\n"
+            "\\midrule\n"
+            "BLIP-2 & 65.0 \\\\\n"
+            "\\bottomrule\n"
+            "\\end{tabular}\n"
+            "\\end{table}"
+        )
+
+        review = analyze_table_latex_contract(
+            latex,
+            table_id="tab:small",
+            section_type="results",
+        )
+
+        required_fields = {
+            "table_id",
+            "section_type",
+            "source_kind",
+            "deterministic_evidence",
+            "rendered_evidence",
+            "span_decision",
+            "typography_decision",
+            "issues",
+            "severity",
+            "actionability",
+            "restructure_candidate",
+            "restructure_rationale",
+            "final_action",
+        }
+        assert required_fields.issubset(review)
+        assert review["table_id"] == "tab:small"
+        assert review["section_type"] == "results"
+        assert review["severity"] in TABLE_SEVERITIES
+        assert review["actionability"] in TABLE_ACTIONABILITIES
+        assert review["span_decision"]["current_env"] == "table"
+        assert review["typography_decision"]["current_commands"] == []
+
+    def test_dense_three_column_table_can_recommend_table_star(self):
+        from src.agents.shared.table_converter import analyze_table_latex_contract
+
+        long_summary = "Zero-shot transfer performance across VQAv2, GQA, NoCaps, COCO, and Flickr benchmarks"
+        latex = (
+            "\\begin{table}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Dense benchmark summary}\\label{tab:dense}\n"
+            "\\begin{tabular}{lll}\n"
+            f"{long_summary} & Base model & Calibration-free scoring \\\\\n"
+            f"{long_summary} & 92.1 & 88.4 \\\\\n"
+            "\\end{tabular}\n"
+            "\\end{table}"
+        )
+
+        review = analyze_table_latex_contract(
+            latex,
+            table_id="tab:dense",
+            section_type="results",
+        )
+
+        assert review["span_decision"]["recommended_env"] == "table*"
+        assert review["severity"] == "blocking"
+        assert any(issue["type"] == "wrong_column_span" for issue in review["issues"])
+
+    def test_narrow_table_star_with_single_column_expectation_is_blocking(self):
+        from src.agents.shared.table_converter import analyze_table_latex_contract
+
+        latex = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Small summary}\\label{tab:small-star}\n"
+            "\\begin{tabular}{lc}\n"
+            "Model & Score \\\\\n"
+            "BLIP-2 & 65.0 \\\\\n"
+            "\\end{tabular}\n"
+            "\\end{table*}"
+        )
+
+        review = analyze_table_latex_contract(
+            latex,
+            table_id="tab:small-star",
+            section_type="results",
+            expected_wide=False,
+        )
+
+        assert review["span_decision"]["recommended_env"] == "table"
+        assert review["severity"] == "blocking"
+        assert any(issue["type"] == "wrong_column_span" for issue in review["issues"])
+
+    def test_scaled_wide_table_without_font_policy_stays_warning_only(self):
+        from src.agents.shared.table_converter import (
+            analyze_table_latex_contract,
+            validate_table_layout_contract,
+        )
+
+        latex = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Wide retrieval results}\\label{tab:retrieval}\n"
+            "\\resizebox{\\textwidth}{!}{\n"
+            "\\begin{tabular}{lccccccccc}\n"
+            "\\toprule\n"
+            "Model & VQAv2 & GQA & OKVQA & COCO & NoCaps & Flickr & CIDEr & BLEU & SPICE \\\\\n"
+            "\\midrule\n"
+            "BLIP-2 & 65.0 & 44.7 & 45.9 & 85.4 & 121.6 & 97.6 & 128.3 & 38.1 & 15.8 \\\\\n"
+            "\\bottomrule\n"
+            "\\end{tabular}\n"
+            "}\n"
+            "\\end{table*}"
+        )
+
+        review = analyze_table_latex_contract(
+            latex,
+            table_id="tab:retrieval",
+            section_type="results",
+        )
+        blocking_errors = validate_table_layout_contract({"results": latex})
+
+        assert review["severity"] == "warning"
+        assert review["typography_decision"]["recommended_commands"] == ["\\small"]
+        assert any(
+            issue["type"] == "wide_table_missing_font_policy"
+            for issue in review["issues"]
+        )
+        assert blocking_errors == []
+
+    def test_wide_but_not_extreme_table_does_not_recommend_scriptsize(self):
+        from src.agents.shared.table_converter import analyze_table_latex_contract
+
+        latex = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\scriptsize\n"
+            "\\caption{Moderate results}\\label{tab:moderate}\n"
+            "\\begin{tabular}{lcccccc}\n"
+            "Category & A & B & C & D & E & F \\\\\n"
+            "Revise meta & 94 & 6 & 0.94 & 86 & 14 & 0.86 \\\\\n"
+            "\\end{tabular}\n"
+            "\\end{table*}"
+        )
+
+        review = analyze_table_latex_contract(
+            latex,
+            table_id="tab:moderate",
+            section_type="results",
+            expected_wide=True,
+        )
+
+        assert review["typography_decision"]["density_class"] == "wide"
+        assert review["typography_decision"]["scriptsize_justified"] is False
+        assert review["typography_decision"]["recommended_commands"] == ["\\small"]
+        assert any(
+            issue["type"] == "scriptsize_without_density_justification"
+            for issue in review["issues"]
+        )
+
+    def test_extreme_density_table_can_recommend_scriptsize(self):
+        from src.agents.shared.table_converter import analyze_table_latex_contract
+
+        cols = " & ".join([f"C{i}" for i in range(12)])
+        data = " & ".join(["0.1234"] * 12)
+        latex = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Extreme results}\\label{tab:extreme}\n"
+            f"\\begin{{tabular}}{{{'c' * 12}}}\n"
+            f"{cols} \\\\\n"
+            f"{data} \\\\\n"
+            "\\end{tabular}\n"
+            "\\end{table*}"
+        )
+
+        review = analyze_table_latex_contract(
+            latex,
+            table_id="tab:extreme",
+            section_type="results",
+            expected_wide=True,
+        )
+
+        assert review["typography_decision"]["density_class"] == "extreme"
+        assert review["typography_decision"]["recommended_commands"] == ["\\scriptsize"]
+        assert review["typography_decision"]["scriptsize_justified"] is True
+
+    def test_nine_short_columns_do_not_force_scriptsize(self):
+        from src.agents.shared.table_converter import analyze_table_latex_contract
+
+        latex = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Proportions}\\label{tab:prop}\n"
+            "\\begin{tabular}{lcccccccc}\n"
+            "Category & a & b & c & d & e & f & g & h \\\\\n"
+            "Ratio & 0.07 & 0.02 & 0.05 & 0.05 & 0.05 & 0.02 & 0.05 & 0.05 \\\\\n"
+            "\\end{tabular}\n"
+            "\\end{table*}"
+        )
+
+        review = analyze_table_latex_contract(
+            latex,
+            table_id="tab:prop",
+            section_type="method",
+            expected_wide=True,
+        )
+
+        assert review["typography_decision"]["density_class"] == "wide"
+        assert review["typography_decision"]["recommended_commands"] == ["\\small"]
+        assert review["typography_decision"]["scriptsize_justified"] is False
+
+    def test_collect_table_layout_review_bundle_warns_for_unjustified_font_gap(self):
+        from src.agents.shared.table_converter import collect_table_layout_review_bundle
+
+        sections = {
+            "results": (
+                "\\begin{table*}[htbp]\n"
+                "\\centering\n"
+                "\\caption{Small font}\\label{tab:smallfont}\n"
+                "\\scriptsize\n"
+                "\\begin{tabular}{lcccccc}\n"
+                "Category & A & B & C & D & E & F \\\\\n"
+                "Revise meta & 94 & 6 & 0.94 & 86 & 14 & 0.86 \\\\\n"
+                "\\end{tabular}\n"
+                "\\end{table*}\n"
+                "\\begin{table}[htbp]\n"
+                "\\centering\n"
+                "\\caption{Normal}\\label{tab:normal}\n"
+                "\\begin{tabular}{lc}\n"
+                "Model & Score \\\\\n"
+                "A & 1 \\\\\n"
+                "\\end{tabular}\n"
+                "\\end{table}"
+            )
+        }
+
+        bundle = collect_table_layout_review_bundle(sections)
+
+        assert bundle["status"] == "ok"
+        assert any(
+            finding["type"] == "table_font_inconsistent"
+            for finding in bundle["paper_level_findings"]
+        )
+
+    def test_low_density_table_star_forced_textwidth_warns_about_upscale(self):
+        from src.agents.shared.table_converter import analyze_table_latex_contract
+
+        latex = (
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\small\n"
+            "\\caption{Win rate}\\label{tab:win}\n"
+            "\\resizebox{\\textwidth}{!}{\n"
+            "\\begin{tabular}{lcccccc}\n"
+            "Category & A & B & C & D & E & F \\\\\n"
+            "Revise meta & 94 & 6 & 0.94 & 86 & 14 & 0.86 \\\\\n"
+            "\\end{tabular}\n"
+            "}\n"
+            "\\end{table*}"
+        )
+
+        review = analyze_table_latex_contract(
+            latex,
+            table_id="tab:win",
+            section_type="results",
+            expected_wide=True,
+        )
+
+        assert review["severity"] == "warning"
+        assert any(
+            issue["type"] == "low_density_table_star_upscaled"
+            for issue in review["issues"]
+        )
+
+    def test_table_restructure_rejected_payload_reverts_original(self):
+        from src.agents.shared.table_converter import table_restructure_rejected_payload
+
+        payload = table_restructure_rejected_payload(
+            table_id="tab:user_table",
+            section_type="results",
+            rationale="User-provided values would drift under aesthetic-only restructuring.",
+        )
+
+        assert payload["table_id"] == "tab:user_table"
+        assert payload["restructure_candidate"] is False
+        assert payload["final_action"] == "reverted_original"
+        assert payload["actionability"] == "repairable_formatting"
+        assert payload["restructure_rationale"]
+        assert payload["issues"][0]["type"] == "critic_rejected"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -866,7 +1302,8 @@ class TestEndToEndPipeline:
         )
         result = smart_promote_wide_tables(latex)
         assert "\\begin{table*}" in result
-        assert "\\resizebox" in result
+        assert "\\adjustbox{max width=\\textwidth,center}" in result
+        assert "\\resizebox" not in result
         assert "\\scriptsize" in result
 
     def test_convert_table_to_latex_uses_enhanced_prompt(self):

@@ -25,6 +25,13 @@ class IssueType(str, Enum):
     ORPHAN = "orphan"               # Single line at bottom of page
     BAD_FIGURE = "bad_figure"       # Poorly placed figure
     BAD_TABLE = "bad_table"         # Poorly placed table
+    TABLE_WRONG_SPAN = "table_wrong_span"  # Table should be single/double column
+    TABLE_UNREADABLE_SHRINKAGE = "table_unreadable_shrinkage"
+    TABLE_OVERSIZED_FONT = "table_oversized_font"
+    TABLE_FONT_INCONSISTENT = "table_font_inconsistent"
+    TABLE_CAPTION_OVERLAP = "table_caption_overlap"
+    TABLE_MARGIN_OVERFLOW = "table_margin_overflow"
+    TABLE_FLOAT_PAGE = "table_float_page"  # Float-only or mostly blank page with tables
     EQUATION_OVERFLOW = "equation_overflow"  # Equation extends beyond margin
     MARGIN_VIOLATION = "margin_violation"    # Content beyond margins
     BAD_BREAK = "bad_break"         # Bad page/column break

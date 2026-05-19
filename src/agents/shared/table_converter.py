@@ -41,6 +41,7 @@ class TableStructure:
     data_row_count: int = 0
     has_multirow_header: bool = False
     max_cell_width: int = 0
+    estimated_row_width: float = 0.0
     estimated_width_class: str = "narrow"
     header_levels: List[List[str]] = field(default_factory=list)
     subgroup_row_count: int = 0
@@ -167,6 +168,7 @@ class TableAnalyzer:
             data_row_count=actual_data_rows,
             has_multirow_header=has_multirow,
             max_cell_width=max_cell_w,
+            estimated_row_width=row_width,
             estimated_width_class=width_class,
             header_levels=header_levels,
             subgroup_row_count=subgroup_count,
@@ -214,6 +216,7 @@ class TableAnalyzer:
             data_row_count=len(data_lines),
             has_multirow_header=has_multirow,
             max_cell_width=max_cell_w,
+            estimated_row_width=row_width,
             estimated_width_class=width_class,
             header_levels=header_levels,
             subgroup_row_count=0,
@@ -230,7 +233,7 @@ class TableAnalyzer:
         """
         if col_count >= 10 or row_width >= cls._WIDTH_THRESHOLDS["wide"]:
             return "very_wide"
-        if col_count >= 7 or row_width >= cls._WIDTH_THRESHOLDS["medium"]:
+        if col_count >= 8 or row_width >= cls._WIDTH_THRESHOLDS["medium"]:
             return "wide"
         if col_count >= 5 or row_width >= cls._WIDTH_THRESHOLDS["narrow"]:
             return "medium"
@@ -335,20 +338,35 @@ def build_conversion_prompt(
 
     # Environment type and sizing
     is_wide = structure.estimated_width_class in ("wide", "very_wide")
+    font_policy = _table_font_policy(
+        col_count=structure.col_count,
+        row_width=int(structure.estimated_row_width or 0),
+        multicolumn_span=_MULTICOLUMN_WIDE_MIN_SPAN if structure.has_multirow_header else 0,
+        env_name="table*" if column_format == "double" and is_wide else "table",
+        expected_wide=(column_format == "double" and is_wide),
+    )
 
     if column_format == "double" and is_wide:
         parts.append(
             f"- Use \\begin{{table*}}...\\end{{table*}} (spans both columns) "
             f"since this table has {structure.col_count} columns."
         )
+        width_target = "\\textwidth"
         parts.append(
-            "- Wrap the tabular inside \\resizebox{\\textwidth}{!}{...} "
-            "to fit within the page width."
+            f"- Wrap the tabular inside \\adjustbox{{max width={width_target},center}}{{...}} "
+            "rather than \\resizebox. This caps overflow without enlarging "
+            "low-density tables."
         )
-        if structure.estimated_width_class == "very_wide":
+        preferred_font = str(font_policy.get("preferred_command") or "")
+        if preferred_font == "\\scriptsize":
             parts.append(
-                "- Use \\small or \\scriptsize font size inside the table "
-                "to improve readability of this very wide table."
+                "- Use \\scriptsize inside the table because deterministic "
+                "density evidence indicates it is unlikely to fit otherwise."
+            )
+        elif preferred_font == "\\small":
+            parts.append(
+                "- Use \\small inside the table. Do NOT use \\scriptsize "
+                "unless the table is too dense to fit after max-width guarding."
             )
     elif column_format == "double" and not is_wide:
         parts.append(
@@ -460,6 +478,561 @@ class ValidationResult:
         return len(self.errors) == 0
 
 
+TABLE_SEVERITIES = {"blocking", "warning", "info"}
+TABLE_ACTIONABILITIES = {
+    "repairable_formatting",
+    "restructure_candidate",
+    "manual_review",
+    "no_action",
+}
+
+
+def _new_table_review_payload(
+    *,
+    table_id: str,
+    section_type: str = "",
+    source_kind: str = "user_provided",
+) -> Dict[str, Any]:
+    """Return the canonical table-review payload used by table QA stages."""
+    return {
+        "table_id": table_id,
+        "section_type": section_type,
+        "source_kind": source_kind,
+        "deterministic_evidence": {},
+        "rendered_evidence": {},
+        "span_decision": {
+            "current_env": "",
+            "recommended_env": "",
+            "confidence": 0.0,
+            "reason": "",
+        },
+        "typography_decision": {
+            "current_commands": [],
+            "recommended_commands": [],
+            "confidence": 0.0,
+            "exception_reason": "",
+            "density_class": "",
+            "scriptsize_justified": False,
+        },
+        "issues": [],
+        "severity": "info",
+        "actionability": "no_action",
+        "restructure_candidate": False,
+        "restructure_rationale": "",
+        "final_action": "no_action",
+    }
+
+
+def _append_table_issue(
+    payload: Dict[str, Any],
+    *,
+    issue_type: str,
+    severity: str,
+    message: str,
+    evidence: Optional[Dict[str, Any]] = None,
+    confidence: float = 1.0,
+    actionability: str = "repairable_formatting",
+) -> None:
+    severity = severity if severity in TABLE_SEVERITIES else "warning"
+    actionability = (
+        actionability if actionability in TABLE_ACTIONABILITIES else "manual_review"
+    )
+    payload.setdefault("issues", []).append(
+        {
+            "type": issue_type,
+            "severity": severity,
+            "message": message,
+            "evidence": evidence or {},
+            "confidence": confidence,
+        }
+    )
+    if severity == "blocking":
+        payload["severity"] = "blocking"
+    elif payload.get("severity") != "blocking" and severity == "warning":
+        payload["severity"] = "warning"
+    payload["actionability"] = actionability
+
+
+def _extract_table_label(body: str) -> str:
+    match = re.search(r"\\label\{([^}]+)\}", body or "")
+    return match.group(1) if match else ""
+
+
+def _table_font_commands(body: str) -> List[str]:
+    found = []
+    for command in ("\\tiny", "\\scriptsize", "\\footnotesize", "\\small"):
+        if command in (body or ""):
+            found.append(command)
+    return found
+
+
+def _table_font_rank(command: str) -> int:
+    return {
+        "": 0,
+        "\\small": 1,
+        "\\footnotesize": 2,
+        "\\scriptsize": 3,
+        "\\tiny": 4,
+    }.get(command, 0)
+
+
+def _strongest_table_font_command(commands: List[str]) -> str:
+    if not commands:
+        return ""
+    return max(commands, key=_table_font_rank)
+
+
+def _table_font_policy(
+    *,
+    col_count: int,
+    row_width: int,
+    multicolumn_span: int,
+    env_name: str = "",
+    expected_wide: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Classify table density and choose a conservative font policy."""
+    extreme = (
+        col_count >= 12
+        or row_width >= 112
+        or (col_count >= 10 and row_width >= 96)
+    )
+    wide = (
+        4 <= col_count < 12
+        or 55 <= row_width < 96
+        or multicolumn_span >= 3
+    )
+    normal = col_count < 4 and row_width < 55 and multicolumn_span < 3
+    is_full_width = env_name == "table*" or expected_wide is True
+
+    if extreme:
+        density = "extreme"
+        preferred = "\\scriptsize"
+        reason = "extreme density requires scriptsize to fit without overflow"
+    elif wide:
+        density = "wide"
+        preferred = "\\small"
+        reason = "wide table should stay near body size; scriptsize is not justified"
+    else:
+        density = "normal" if normal else "wide"
+        preferred = "\\small" if is_full_width else ""
+        reason = (
+            "low-density full-width table should avoid upscaling and remain near body size"
+            if preferred
+            else "low-density table should remain at body font size"
+        )
+
+    return {
+        "density_class": density,
+        "preferred_command": preferred,
+        "recommended_commands": [preferred] if preferred else [],
+        "scriptsize_justified": preferred == "\\scriptsize",
+        "reason": reason,
+        "evidence": {
+            "col_count": col_count,
+            "row_width": row_width,
+            "multicolumn_span": multicolumn_span,
+            "env_name": env_name,
+            "expected_wide": expected_wide,
+        },
+    }
+
+
+def _requires_full_width_table(
+    *,
+    col_count: int,
+    row_width: int,
+    multicolumn_span: int,
+) -> bool:
+    """Return True only when a table is unlikely to fit in one column."""
+    return (
+        col_count >= _PROMOTE_TO_TABLE_STAR_MIN_COLS
+        or row_width >= _PROMOTE_TO_TABLE_STAR_MIN_CONTENT_WIDTH
+        or (multicolumn_span >= _MULTICOLUMN_WIDE_MIN_SPAN and col_count >= 8)
+    )
+
+
+def analyze_table_latex_contract(
+    table_latex: str,
+    *,
+    table_id: str = "",
+    section_type: str = "",
+    expected_wide: Optional[bool] = None,
+    source_kind: str = "user_provided",
+) -> Dict[str, Any]:
+    """
+    Analyze one LaTeX table environment into the canonical table-review contract.
+
+    This is deterministic and intentionally conservative. It records high-confidence
+    formatting defects as blocking and leaves expensive/uncertain improvements as
+    warnings for downstream rendered review.
+    """
+    latex = table_latex or ""
+    env_match = re.search(
+        r"\\begin\{(table\*?)\}(?:\[[^\]]*\])?(?P<body>.*?)\\end\{\1\}",
+        latex,
+        re.DOTALL,
+    )
+    env_name = env_match.group(1) if env_match else ""
+    body = env_match.group("body") if env_match else latex
+    label = table_id or _extract_table_label(body)
+    payload = _new_table_review_payload(
+        table_id=label,
+        section_type=section_type,
+        source_kind=source_kind,
+    )
+
+    col_spec = _extract_tabular_col_spec(body) or ""
+    col_count = _count_cols_from_spec(col_spec) if col_spec else 0
+    row_width = max(_estimate_row_width(body), _estimate_max_tabular_row_width(body))
+    font_commands = _table_font_commands(body)
+    strongest_font = _strongest_table_font_command(font_commands)
+    has_resize = "\\resizebox" in body
+    has_adjust = "\\adjustbox" in body
+    mc_span = _max_multicolumn_span(body)
+    wide_by_density = _requires_full_width_table(
+        col_count=col_count,
+        row_width=row_width,
+        multicolumn_span=mc_span,
+    )
+    if wide_by_density:
+        recommended_env = "table*"
+    elif expected_wide is False:
+        recommended_env = "table"
+    else:
+        recommended_env = env_name or "table"
+
+    payload["deterministic_evidence"] = {
+        "env_name": env_name,
+        "col_spec": col_spec,
+        "col_count": col_count,
+        "row_width": row_width,
+        "multicolumn_span": mc_span,
+        "font_commands": font_commands,
+        "strongest_font_command": strongest_font,
+        "has_resizebox": has_resize,
+        "has_adjustbox": has_adjust,
+        "wide_by_density": wide_by_density,
+        "expected_wide": expected_wide,
+    }
+    font_policy = _table_font_policy(
+        col_count=col_count,
+        row_width=row_width,
+        multicolumn_span=mc_span,
+        env_name=env_name,
+        expected_wide=expected_wide,
+    )
+    payload["deterministic_evidence"]["font_policy"] = font_policy["evidence"]
+    recommended_font_commands = list(font_commands)
+    if not font_commands and font_policy["recommended_commands"]:
+        recommended_font_commands = list(font_policy["recommended_commands"])
+    elif strongest_font in {"\\scriptsize", "\\tiny"} and not font_policy["scriptsize_justified"]:
+        recommended_font_commands = list(font_policy["recommended_commands"])
+    payload["span_decision"] = {
+        "current_env": env_name,
+        "recommended_env": recommended_env,
+        "confidence": 0.88 if recommended_env != env_name else 0.7,
+        "reason": (
+            "table is expected wide or dense enough for double-column layout"
+            if recommended_env == "table*" else "table fits single-column policy"
+        ),
+    }
+    payload["typography_decision"] = {
+        "current_commands": font_commands,
+        "recommended_commands": recommended_font_commands,
+        "confidence": 0.8,
+        "exception_reason": font_policy["reason"],
+        "density_class": font_policy["density_class"],
+        "scriptsize_justified": font_policy["scriptsize_justified"],
+    }
+
+    if recommended_env == "table*" and env_name == "table":
+        _append_table_issue(
+            payload,
+            issue_type="wrong_column_span",
+            severity="blocking",
+            message=f"Table '{label}' should use table* based on deterministic width evidence.",
+            evidence=payload["deterministic_evidence"],
+            confidence=0.88,
+        )
+    if (
+        expected_wide is False
+        and env_name == "table*"
+        and not wide_by_density
+        and col_count <= 3
+        and row_width < _RESIZEBOX_MIN_CONTENT_WIDTH
+    ):
+        _append_table_issue(
+            payload,
+            issue_type="wrong_column_span",
+            severity="blocking",
+            message=f"Table '{label}' should not span both columns based on deterministic width evidence.",
+            evidence=payload["deterministic_evidence"],
+            confidence=0.86,
+        )
+    if env_name == "table" and "\\textwidth" in body:
+        _append_table_issue(
+            payload,
+            issue_type="single_column_textwidth",
+            severity="blocking",
+            message=f"Table '{label}' is single-column but uses text-width sizing.",
+            evidence={"env_name": env_name},
+            confidence=0.9,
+        )
+    if recommended_env == "table*" and has_resize and not font_commands:
+        _append_table_issue(
+            payload,
+            issue_type="wide_table_missing_font_policy",
+            severity="warning",
+            message=f"Wide table '{label}' uses scaling without an explicit font policy.",
+            evidence=payload["deterministic_evidence"],
+            confidence=0.7,
+        )
+    if (
+        env_name == "table*"
+        and _has_forced_textwidth_resizebox(body)
+        and not wide_by_density
+        and col_count < _TABLE_STAR_RESIZEBOX_MIN_COLS
+        and row_width < _TABLE_STAR_RESIZEBOX_MIN_CONTENT_WIDTH
+    ):
+        _append_table_issue(
+            payload,
+            issue_type="low_density_table_star_upscaled",
+            severity="warning",
+            message=(
+                f"Wide table '{label}' is low-density but is forced to "
+                "\\textwidth, which can make its font much larger than other tables."
+            ),
+            evidence=payload["deterministic_evidence"],
+            confidence=0.82,
+            actionability="repairable_formatting",
+        )
+    if strongest_font in {"\\scriptsize", "\\tiny"} and not font_policy["scriptsize_justified"]:
+        _append_table_issue(
+            payload,
+            issue_type="scriptsize_without_density_justification",
+            severity="warning",
+            message=(
+                f"Table '{label}' uses {strongest_font} although density evidence "
+                "does not justify scriptsize-level shrinkage."
+            ),
+            evidence={
+                **payload["deterministic_evidence"],
+                "font_policy": font_policy,
+            },
+            confidence=0.84,
+            actionability="repairable_formatting",
+        )
+
+    payload["final_action"] = (
+        "applied_formatting"
+        if payload.get("actionability") == "repairable_formatting"
+        else "no_action"
+    )
+    return payload
+
+
+def collect_table_layout_reviews(
+    generated_sections: Dict[str, str],
+    *,
+    paper_plan: Any = None,
+    tables: Optional[List[Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Collect deterministic table layout reviews for generated section content."""
+    wide_ids = {
+        str(getattr(tbl, "id", ""))
+        for tbl in (tables or [])
+        if getattr(tbl, "wide", False) and getattr(tbl, "id", None)
+    }
+    if paper_plan is not None:
+        for section in getattr(paper_plan, "sections", []) or []:
+            for placement in getattr(section, "tables", []) or []:
+                table_id = str(getattr(placement, "table_id", "") or "")
+                if table_id and getattr(placement, "is_wide", False):
+                    wide_ids.add(table_id)
+
+    block_re = re.compile(
+        r"\\begin\{table\*?\}(?:\[[^\]]*\])?.*?\\end\{table\*?\}",
+        re.DOTALL,
+    )
+    reviews: List[Dict[str, Any]] = []
+    for section_type, content in (generated_sections or {}).items():
+        for match in block_re.finditer(content or ""):
+            table_latex = match.group(0)
+            label = _extract_table_label(table_latex)
+            reviews.append(
+                analyze_table_latex_contract(
+                    table_latex,
+                    table_id=label,
+                    section_type=section_type,
+                    expected_wide=(label in wide_ids) if label else None,
+                )
+            )
+    return reviews
+
+
+def collect_table_layout_review_bundle(
+    generated_sections: Dict[str, str],
+    *,
+    paper_plan: Any = None,
+    tables: Optional[List[Any]] = None,
+) -> Dict[str, Any]:
+    """Collect per-table reviews plus conservative paper-level table findings."""
+    reviews = collect_table_layout_reviews(
+        generated_sections,
+        paper_plan=paper_plan,
+        tables=tables,
+    )
+    paper_level_findings: List[Dict[str, Any]] = []
+    comparable = []
+    for review in reviews:
+        evidence = review.get("deterministic_evidence") or {}
+        typo = review.get("typography_decision") or {}
+        commands = typo.get("current_commands") or []
+        strongest = _strongest_table_font_command(commands)
+        comparable.append(
+            {
+                "table_id": review.get("table_id", ""),
+                "section_type": review.get("section_type", ""),
+                "font_command": strongest,
+                "font_rank": _table_font_rank(strongest),
+                "density_class": typo.get("density_class", ""),
+                "scriptsize_justified": bool(typo.get("scriptsize_justified")),
+                "col_count": evidence.get("col_count", 0),
+                "row_width": evidence.get("row_width", 0),
+            }
+        )
+
+    if len(comparable) >= 2:
+        max_item = max(comparable, key=lambda item: item["font_rank"])
+        min_item = min(comparable, key=lambda item: item["font_rank"])
+        rank_gap = int(max_item["font_rank"]) - int(min_item["font_rank"])
+        if rank_gap >= 2 and not max_item["scriptsize_justified"]:
+            paper_level_findings.append(
+                {
+                    "type": "table_font_inconsistent",
+                    "severity": "warning",
+                    "message": (
+                        "Tables use visibly different font-size tiers without "
+                        "density evidence justifying the smallest table font."
+                    ),
+                    "evidence": {
+                        "max_shrink_table": max_item,
+                        "largest_font_table": min_item,
+                        "font_rank_gap": rank_gap,
+                    },
+                    "actionability": "repairable_formatting",
+                    "restructure_candidate": True,
+                    "restructure_rationale": (
+                        "Consider schema restructuring only if formatting-only "
+                        "normalization cannot avoid the font-size gap and core "
+                        "data semantics can be proven unchanged."
+                    ),
+                }
+            )
+
+    table_star_re = re.compile(
+        r"\\begin\{table\*\}(?:\[[^\]]*\])?.*?\\end\{table\*\}",
+        re.DOTALL,
+    )
+    for section_type, content in (generated_sections or {}).items():
+        matches = list(table_star_re.finditer(content or ""))
+        if len(matches) < 2:
+            continue
+        current_cluster: List[re.Match[str]] = [matches[0]]
+
+        def _emit_cluster(cluster: List[re.Match[str]]) -> None:
+            if len(cluster) < 2:
+                return
+            ids = [_extract_table_label(item.group(0)) for item in cluster]
+            paper_level_findings.append(
+                {
+                    "type": "table_float_page_risk",
+                    "severity": "warning",
+                    "message": (
+                        "Multiple full-width table* floats are adjacent in one "
+                        "section; LaTeX may create a mostly blank float-only page."
+                    ),
+                    "evidence": {
+                        "section_type": section_type,
+                        "table_ids": [tid for tid in ids if tid],
+                        "cluster_size": len(cluster),
+                    },
+                    "actionability": "repairable_formatting",
+                    "restructure_candidate": False,
+                }
+            )
+
+        for match in matches[1:]:
+            between = (content or "")[current_cluster[-1].end():match.start()]
+            if between.strip():
+                _emit_cluster(current_cluster)
+                current_cluster = [match]
+            else:
+                current_cluster.append(match)
+        _emit_cluster(current_cluster)
+
+    status = "empty"
+    if reviews:
+        status = "needs_repair" if any(
+            issue.get("severity") == "blocking"
+            for review in reviews
+            for issue in (review.get("issues") or [])
+        ) else "ok"
+    return {
+        "status": status,
+        "reviews": reviews,
+        "paper_level_findings": paper_level_findings,
+    }
+
+
+def validate_table_layout_contract(
+    generated_sections: Dict[str, str],
+    paper_plan: Any = None,
+    tables: Optional[List[Any]] = None,
+) -> List[str]:
+    """Return blocking deterministic table layout errors."""
+    errors: List[str] = []
+    for review in collect_table_layout_reviews(
+        generated_sections,
+        paper_plan=paper_plan,
+        tables=tables,
+    ):
+        for issue in review.get("issues", []) or []:
+            if issue.get("severity") == "blocking":
+                errors.append(issue.get("message", "Blocking table layout issue"))
+    return errors
+
+
+def table_restructure_rejected_payload(
+    *,
+    table_id: str,
+    section_type: str = "",
+    rationale: str = "",
+    reason: str = "critic_rejected",
+) -> Dict[str, Any]:
+    """Record a terminal restructuring rejection for a table."""
+    payload = _new_table_review_payload(
+        table_id=table_id,
+        section_type=section_type,
+    )
+    payload["actionability"] = "repairable_formatting"
+    payload["restructure_candidate"] = False
+    payload["restructure_rationale"] = rationale
+    payload["final_action"] = "reverted_original"
+    _append_table_issue(
+        payload,
+        issue_type=reason,
+        severity="warning",
+        message=(
+            f"Restructuring for table '{table_id}' was rejected; "
+            "use original table with formatting-only optimization."
+        ),
+        confidence=1.0,
+        actionability="repairable_formatting",
+    )
+    return payload
+
+
 class TableValidator:
     """
     Validate and auto-fix LLM-generated LaTeX table output.
@@ -567,16 +1140,22 @@ class TableValidator:
                     count=1,
                 )
 
-        # Fix 2: Add resizebox for wide tables
+        # Fix 2: Add a max-width wrapper for wide tables. Use adjustbox rather
+        # than resizebox so narrow natural-width tables are not enlarged.
         is_wide = structure.estimated_width_class in ("wide", "very_wide")
-        if is_wide and column_format == "double" and "\\resizebox" not in fixed:
+        if (
+            is_wide
+            and column_format == "double"
+            and "\\resizebox" not in fixed
+            and "\\adjustbox" not in fixed
+        ):
             # Determine target width
             if "table*" in fixed:
                 target_width = "\\textwidth"
             else:
                 target_width = "\\columnwidth"
 
-            # Wrap tabular in resizebox
+            # Wrap tabular in adjustbox max-width guard
             tabular_pattern = re.compile(
                 r'(\\begin\{tabular[*]?\}\{[^}]*\}.*?\\end\{tabular[*]?\})',
                 re.DOTALL,
@@ -585,7 +1164,7 @@ class TableValidator:
             if match:
                 original = match.group(0)
                 wrapped = (
-                    f"\\resizebox{{{target_width}}}{{!}}{{\n"
+                    f"\\adjustbox{{max width={target_width},center}}{{\n"
                     f"{original}\n"
                     f"}}"
                 )
@@ -622,10 +1201,13 @@ class TableValidator:
 
 # Thresholds for smart promotion decisions
 _PROMOTE_TO_TABLE_STAR_MIN_COLS = 9
+_PROMOTE_TO_TABLE_STAR_MIN_CONTENT_WIDTH = 72
 _RESIZEBOX_MIN_COLS = 4
 _RESIZEBOX_MIN_CONTENT_WIDTH = 55
 _MULTICOLUMN_WIDE_MIN_SPAN = 3
 _FONT_SHRINK_MIN_COLS = 12
+_TABLE_STAR_RESIZEBOX_MIN_COLS = 9
+_TABLE_STAR_RESIZEBOX_MIN_CONTENT_WIDTH = 72
 
 
 def _extract_tabular_col_spec(content: str) -> Optional[str]:
@@ -663,6 +1245,27 @@ def _count_cols_from_spec(col_spec: str) -> int:
     """
     stripped = re.sub(r'\{[^}]*\}', '', col_spec)
     return len(re.findall(r'[lcrpXm]', stripped, re.IGNORECASE))
+
+
+def _has_forced_textwidth_resizebox(body: str) -> bool:
+    return bool(re.search(r"\\resizebox\{\s*\\textwidth\s*\}\{!\}", body or ""))
+
+
+def _normalize_forced_resizebox_to_adjustbox(body: str, width: str) -> str:
+    """Convert exact-width resizebox wrappers into max-width adjustbox wrappers."""
+    escaped_width = re.escape(width)
+    return re.sub(
+        rf"\\resizebox\{{\s*{escaped_width}\s*\}}\{{!\}}\{{\s*"
+        r"(\\begin\{tabular[*]?\}\{[^}]*\}.*?\\end\{tabular[*]?\})"
+        r"\s*\}",
+        lambda m: (
+            f"\\adjustbox{{max width={width},center}}{{\n"
+            f"{m.group(1)}\n"
+            f"}}"
+        ),
+        body or "",
+        flags=re.DOTALL,
+    )
 
 
 def _estimate_max_tabular_row_width(body: str) -> int:
@@ -721,15 +1324,15 @@ def _max_multicolumn_span(body: str) -> int:
 
 def smart_promote_wide_tables(content: str) -> str:
     """
-    Intelligently promote wide tables and add \\resizebox for double-column layouts.
+    Intelligently promote wide tables and add max-width guards for double-column layouts.
     - **Description**:
         - Replaces the naive column-count-only heuristic with a decision
           based on both column count and content width.
         - Applies three tiers of intervention:
-          1. \\resizebox only — for moderately wide tables (5-8 cols or wide content)
-          2. Promote to table* + \\resizebox — for very wide tables (9+ cols)
+          1. \\adjustbox max-width only — for moderately wide tables
+          2. Promote to table* + \\adjustbox max-width — for very wide tables
           3. Add \\scriptsize — for extremely wide tables (12+ cols)
-        - Skips tables that already have \\resizebox.
+        - Normalizes exact-width \\resizebox wrappers to max-width \\adjustbox.
 
     - **Args**:
         - `content` (str): LaTeX content (may contain multiple table envs).
@@ -749,10 +1352,6 @@ def smart_promote_wide_tables(content: str) -> str:
         body = m.group(3)
         end_tag = m.group(4)
 
-        # Skip if already has resizebox
-        if "\\resizebox" in body:
-            return m.group(0)
-
         # Extract column spec from tabular (handles nested braces like p{3cm})
         col_spec = _extract_tabular_col_spec(body)
         if col_spec is None:
@@ -765,38 +1364,81 @@ def smart_promote_wide_tables(content: str) -> str:
         loose_width = _estimate_max_tabular_row_width(body)
         row_width = max(content_width, loose_width)
         mc_span = _max_multicolumn_span(body)
-
-        needs_resize = (
-            col_count >= _RESIZEBOX_MIN_COLS
-            or row_width >= _RESIZEBOX_MIN_CONTENT_WIDTH
-            or (
-                mc_span >= _MULTICOLUMN_WIDE_MIN_SPAN
-                and col_count >= 3
-            )
+        font_policy = _table_font_policy(
+            col_count=col_count,
+            row_width=row_width,
+            multicolumn_span=mc_span,
+            env_name=env_name,
+            expected_wide=(env_name == "table*"),
         )
+
         needs_promote = (
-            col_count >= _PROMOTE_TO_TABLE_STAR_MIN_COLS
+            _requires_full_width_table(
+                col_count=col_count,
+                row_width=row_width,
+                multicolumn_span=mc_span,
+            )
             and env_name == "table"
         )
-        needs_font_shrink = col_count >= _FONT_SHRINK_MIN_COLS
+        table_star_needs_resize = (
+            col_count >= _TABLE_STAR_RESIZEBOX_MIN_COLS
+            or row_width >= _TABLE_STAR_RESIZEBOX_MIN_CONTENT_WIDTH
+        )
+        single_column_needs_resize = (
+            col_count >= _RESIZEBOX_MIN_COLS
+            or row_width >= _RESIZEBOX_MIN_CONTENT_WIDTH
+            or (mc_span >= _MULTICOLUMN_WIDE_MIN_SPAN and col_count >= 3)
+        )
+        needs_resize = (
+            "\\resizebox" not in body
+            and "\\adjustbox" not in body
+            and (
+                table_star_needs_resize
+                if (needs_promote or env_name == "table*")
+                else single_column_needs_resize
+            )
+        )
+        existing_font_commands = _table_font_commands(body)
+        preferred_font = str(font_policy.get("preferred_command") or "")
+        needs_font_shrink = preferred_font == "\\scriptsize"
+        needs_wide_font_policy = (
+            (needs_promote or env_name == "table*")
+            and bool(preferred_font)
+            and not existing_font_commands
+        )
 
         new_body = body
 
         # Tier 3: Add font size command for very wide tables
-        if needs_font_shrink:
+        if needs_font_shrink or needs_wide_font_policy:
             # Insert \scriptsize after \centering (or at start of body)
             centering_match = re.search(r'(\\centering\s*\n?)', new_body)
-            if centering_match and "\\scriptsize" not in new_body and "\\small" not in new_body:
+            if (
+                centering_match
+                and "\\scriptsize" not in new_body
+                and "\\small" not in new_body
+            ):
                 insert_pos = centering_match.end()
+                font_cmd = preferred_font or "\\small"
                 new_body = (
                     new_body[:insert_pos]
-                    + "\\scriptsize\n"
+                    + f"{font_cmd}\n"
                     + new_body[insert_pos:]
                 )
 
-        # Tier 1/2: Add resizebox around tabular
+        # Exact-width resizebox changes the table font size both directions.
+        # Normalize it to max-width adjustbox so overflow is capped without
+        # magnifying naturally narrower tables.
+        new_body = _normalize_forced_resizebox_to_adjustbox(new_body, "\\textwidth")
+        new_body = _normalize_forced_resizebox_to_adjustbox(new_body, "\\columnwidth")
+
+        # Tier 1/2: Add max-width adjustbox around tabular
         if needs_resize:
-            target_width = "\\textwidth" if (needs_promote or env_name == "table*") else "\\columnwidth"
+            target_width = (
+                "\\textwidth"
+                if (needs_promote or env_name == "table*")
+                else "\\columnwidth"
+            )
             tabular_full = re.compile(
                 r'(\\begin\{tabular[*]?\}\{[^}]*\}.*?\\end\{tabular[*]?\})',
                 re.DOTALL,
@@ -805,7 +1447,7 @@ def smart_promote_wide_tables(content: str) -> str:
             if tab_match:
                 original = tab_match.group(0)
                 wrapped = (
-                    f"\\resizebox{{{target_width}}}{{!}}{{\n"
+                    f"\\adjustbox{{max width={target_width},center}}{{\n"
                     f"{original}\n"
                     f"}}"
                 )
@@ -818,6 +1460,81 @@ def smart_promote_wide_tables(content: str) -> str:
         return f"{begin_tag}{new_body}{end_tag}"
 
     return env_pattern.sub(_process_table, content)
+
+
+def rebalance_adjacent_table_star_floats(content: str) -> str:
+    """
+    Demote safely single-column-capable tables from consecutive ``table*`` clusters.
+
+    Consecutive full-width floats at a section tail often become a mostly blank
+    float-only page in two-column templates. This keeps genuinely wide tables
+    full-width, but lets moderate density tables flow in one column.
+    """
+    if "\\begin{table*}" not in (content or ""):
+        return content
+
+    block_re = re.compile(
+        r"\\begin\{table\*\}(?:\[[^\]]*\])?.*?\\end\{table\*\}",
+        re.DOTALL,
+    )
+    matches = list(block_re.finditer(content))
+    if len(matches) < 2:
+        return content
+
+    demote_spans: List[Tuple[int, int]] = []
+    cluster: List[re.Match[str]] = [matches[0]]
+
+    def _is_only_spacing_between(left: re.Match[str], right: re.Match[str]) -> bool:
+        return not content[left.end():right.start()].strip()
+
+    def _flush_cluster(items: List[re.Match[str]]) -> None:
+        if len(items) < 2:
+            return
+        for item in items:
+            block = item.group(0)
+            body_match = re.search(
+                r"\\begin\{table\*\}(?:\[[^\]]*\])?(?P<body>.*?)\\end\{table\*\}",
+                block,
+                re.DOTALL,
+            )
+            body = body_match.group("body") if body_match else block
+            col_spec = _extract_tabular_col_spec(body) or ""
+            col_count = _count_cols_from_spec(col_spec) if col_spec else 0
+            row_width = max(_estimate_row_width(body), _estimate_max_tabular_row_width(body))
+            mc_span = _max_multicolumn_span(body)
+            if not _requires_full_width_table(
+                col_count=col_count,
+                row_width=row_width,
+                multicolumn_span=mc_span,
+            ):
+                demote_spans.append((item.start(), item.end()))
+
+    for match in matches[1:]:
+        if _is_only_spacing_between(cluster[-1], match):
+            cluster.append(match)
+        else:
+            _flush_cluster(cluster)
+            cluster = [match]
+    _flush_cluster(cluster)
+
+    if not demote_spans:
+        return content
+
+    def _demote(block: str) -> str:
+        block = re.sub(r"\\begin\{table\*\}(\[[^\]]*\])?", r"\\begin{table}\1", block, count=1)
+        block = block.replace("\\end{table*}", "\\end{table}", 1)
+        block = block.replace("max width=\\textwidth", "max width=\\columnwidth")
+        block = block.replace("\\resizebox{\\textwidth}", "\\resizebox{\\columnwidth}")
+        return block
+
+    rebuilt = []
+    cursor = 0
+    for start, end in demote_spans:
+        rebuilt.append(content[cursor:start])
+        rebuilt.append(_demote(content[start:end]))
+        cursor = end
+    rebuilt.append(content[cursor:])
+    return "".join(rebuilt)
 
 
 def add_adjustbox_safety(content: str) -> str:
@@ -1064,6 +1781,53 @@ def build_table_preview_document(
         f"{clean_table}\n"
         "\\end{document}\n"
     )
+
+
+def build_section_table_preview_document(
+    section_type: str,
+    section_content: str,
+    column_format: str = "double",
+) -> str:
+    """
+    Build a compile-ready preview for actual post-normalization section content.
+
+    Unlike the single-table preview path, this preserves all table environments in
+    the section together so downstream checks can inspect interactions between
+    multiple tables.
+    """
+    clean_content = _strip_code_fences((section_content or "").strip())
+    safe_title = _escape_latex_text(f"Section Preview {section_type or 'section'}")
+    class_opts = "[twocolumn]" if column_format == "double" else ""
+    return (
+        f"\\documentclass{class_opts}{{article}}\n"
+        "\\usepackage[T1]{fontenc}\n"
+        "\\usepackage[utf8]{inputenc}\n"
+        "\\usepackage{booktabs}\n"
+        "\\usepackage{graphicx}\n"
+        "\\usepackage{adjustbox}\n"
+        "\\usepackage[margin=1in]{geometry}\n"
+        "\\begin{document}\n"
+        f"\\section*{{{safe_title}}}\n"
+        f"{clean_content}\n"
+        "\\end{document}\n"
+    )
+
+
+def build_section_table_preview_documents(
+    section_contents: Dict[str, str],
+    column_format: str = "double",
+) -> Dict[str, str]:
+    """Build section-joint preview documents for sections that contain tables."""
+    previews: Dict[str, str] = {}
+    for section_type, content in (section_contents or {}).items():
+        if "\\begin{table" not in (content or ""):
+            continue
+        previews[section_type] = build_section_table_preview_document(
+            section_type=section_type,
+            section_content=content,
+            column_format=column_format,
+        )
+    return previews
 
 
 def build_table_preview_documents(
@@ -1349,6 +2113,28 @@ def compile_table_preview_documents(
             timeout_seconds=timeout_seconds,
         )
 
+    return results
+
+
+def compile_section_table_preview_documents(
+    section_preview_docs: Dict[str, str],
+    output_dir: str,
+    max_passes: int = 2,
+    timeout_seconds: int = 60,
+) -> Dict[str, Dict[str, Any]]:
+    """Compile section-joint preview documents keyed by section type."""
+    results: Dict[str, Dict[str, Any]] = {}
+    os.makedirs(output_dir, exist_ok=True)
+    for section_type, preview_tex in (section_preview_docs or {}).items():
+        result = compile_table_preview_document(
+            table_id=f"section:{section_type}",
+            preview_tex=preview_tex,
+            output_dir=output_dir,
+            max_passes=max_passes,
+            timeout_seconds=timeout_seconds,
+        )
+        result["section_type"] = section_type
+        results[section_type] = result
     return results
 
 

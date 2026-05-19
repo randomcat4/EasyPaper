@@ -14,6 +14,50 @@ if TYPE_CHECKING:
     from ..models import ReviewContext, FeedbackResult
 
 
+_FLOAT_BLOCK_RE = re.compile(
+    r"\\begin\{(?:table|table\*|figure|figure\*)\}(?:\[[^\]]*\])?.*?\\end\{(?:table|table\*|figure|figure\*)\}",
+    re.DOTALL,
+)
+_HEADING_RE = re.compile(r"\\(?P<level>section|subsection|subsubsection)\{(?P<title>[^{}]+)\}")
+
+
+def _latex_word_count_without_floats(content: str) -> int:
+    stripped = _FLOAT_BLOCK_RE.sub(" ", content or "")
+    stripped = re.sub(r"%.*", " ", stripped)
+    stripped = re.sub(r"\\(?:sub)*section\{[^{}]*\}", " ", stripped)
+    stripped = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{[^{}]*\})?", " ", stripped)
+    return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", stripped))
+
+
+def _find_empty_subsection_blocks(content: str) -> List[Dict[str, object]]:
+    headings = list(_HEADING_RE.finditer(content or ""))
+    empties: List[Dict[str, object]] = []
+    for idx, heading in enumerate(headings):
+        level = heading.group("level")
+        if level not in {"subsection", "subsubsection"}:
+            continue
+        next_start = len(content or "")
+        for nxt in headings[idx + 1:]:
+            next_level = nxt.group("level")
+            if level == "subsection" and next_level in {"section", "subsection"}:
+                next_start = nxt.start()
+                break
+            if level == "subsubsection" and next_level in {"section", "subsection", "subsubsection"}:
+                next_start = nxt.start()
+                break
+        body = (content or "")[heading.end():next_start]
+        if _latex_word_count_without_floats(body) < 12:
+            empties.append(
+                {
+                    "level": level,
+                    "title": heading.group("title").strip(),
+                    "start": heading.start(),
+                    "word_count": _latex_word_count_without_floats(body),
+                }
+            )
+    return empties
+
+
 class StructureChecker(FeedbackChecker):
     """
     Checker for structural coherence in section drafts.
@@ -52,6 +96,38 @@ class StructureChecker(FeedbackChecker):
         for section_type, content in (context.sections or {}).items():
             if section_type in skipped:
                 continue
+            empty_subsections = _find_empty_subsection_blocks(content or "")
+            if empty_subsections:
+                violations.append(
+                    {
+                        "section_type": section_type,
+                        "issue_type": "empty_subsection",
+                        "empty_subsections": empty_subsections,
+                    }
+                )
+                section_feedbacks.append(
+                    {
+                        "section_type": section_type,
+                        "action": "fill_or_remove_empty_subsection",
+                        "delta_words": 0,
+                        "revision_prompt": (
+                            "Fix empty subsection headings. Every \\subsection{} "
+                            "or \\subsubsection{} must be followed by substantive "
+                            "prose before the next heading; floats alone do not "
+                            "count as content. Either write the missing content "
+                            "that matches the heading and preserves existing claims, "
+                            "or remove the heading if the paper no longer supports it."
+                        ),
+                        "issue_type": "empty_subsection",
+                        "acceptance_criteria": [
+                            "no_empty_subsection",
+                            "semantic_preserved",
+                            "structure_coherent",
+                        ],
+                        "target_paragraphs": [],
+                        "paragraph_instructions": {},
+                    }
+                )
             paragraphs = [p.strip() for p in re.split(r"\n\s*\n", content or "") if p.strip()]
             paragraph_count = len(paragraphs)
 

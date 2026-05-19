@@ -339,6 +339,97 @@ def test_compile_table_preview_documents_uses_unique_artifact_paths(monkeypatch,
     assert path1 != path2
 
 
+def test_build_section_table_preview_documents_preserves_full_section_content():
+    """
+    Section preview helpers should preserve prose plus all table environments together.
+    """
+    from src.agents.shared.table_converter import build_section_table_preview_documents
+
+    section_contents = {
+        "results": (
+            "We compare zero-shot retrieval in Table~\\ref{tab:zs} and ablations in "
+            "Table~\\ref{tab:abl}.\n\n"
+            "\\begin{table}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Zero-shot retrieval}\\label{tab:zs}\n"
+            "\\begin{tabular}{lc}\nA & B \\\\\n\\end{tabular}\n"
+            "\\end{table}\n\n"
+            "Both tables are discussed together in the same section preview.\n\n"
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Ablations}\\label{tab:abl}\n"
+            "\\begin{tabular}{lcc}\nA & B & C \\\\\n\\end{tabular}\n"
+            "\\end{table*}"
+        ),
+        "introduction": "No table environment appears here.",
+    }
+
+    previews = build_section_table_preview_documents(
+        section_contents,
+        column_format="double",
+    )
+
+    assert set(previews) == {"results"}
+    tex = previews["results"]
+    assert "\\documentclass[twocolumn]{article}" in tex
+    assert "We compare zero-shot retrieval" in tex
+    assert "Both tables are discussed together" in tex
+    assert tex.count("\\begin{table") == 2
+    assert "\\label{tab:zs}" in tex
+    assert "\\label{tab:abl}" in tex
+
+
+def test_compile_section_table_preview_documents_reports_section_artifacts(monkeypatch, tmp_path):
+    """
+    compile_section_table_preview_documents should write canonical section-preview artifacts.
+    """
+    from src.agents.shared import table_converter as tc
+
+    class _Proc:
+        def __init__(self, returncode=0):
+            self.returncode = returncode
+            self.stdout = ""
+            self.stderr = ""
+
+    def _fake_run(cmd, capture_output, text, encoding, errors, timeout, cwd):
+        out_dir = Path(cmd[cmd.index("-output-directory") + 1])
+        tex_name = Path(cmd[-1]).stem
+        (out_dir / f"{tex_name}.pdf").write_bytes(b"%PDF-1.4 mock")
+        (out_dir / f"{tex_name}.log").write_text(
+            "LaTeX Warning: section preview warning",
+            encoding="utf-8",
+        )
+        return _Proc(returncode=0)
+
+    monkeypatch.setattr(tc.subprocess, "run", _fake_run)
+
+    output_dir = tmp_path / "analysis" / "tables" / "section_preview"
+    results = tc.compile_section_table_preview_documents(
+        section_preview_docs={
+            "results": (
+                "\\documentclass{article}\n"
+                "\\begin{document}\n"
+                "Section-level preview.\n"
+                "\\begin{table}[htbp]\n"
+                "\\caption{Results}\\label{tab:r}\n"
+                "\\begin{tabular}{lc}\n"
+                "A & B \\\\\n"
+                "\\end{tabular}\\end{table}\n"
+                "\\end{document}\n"
+            )
+        },
+        output_dir=str(output_dir),
+    )
+
+    result = results["results"]
+    assert result["section_type"] == "results"
+    assert result["table_id"] == "section:results"
+    assert Path(result["tex_path"]).parent == output_dir.resolve()
+    assert Path(result["pdf_path"]).exists()
+    assert Path(result["log_path"]).exists()
+    assert result["warnings"] == ["section preview warning"]
+
+
 @pytest.mark.skipif(shutil.which("pdflatex") is None, reason="pdflatex is not installed")
 def test_compile_table_preview_from_meta_single_table(tmp_path):
     """

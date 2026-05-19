@@ -115,6 +115,9 @@ class ToolsConfig(BaseModel):
     planner_structure_signals_enabled: bool = True
     planner_plan_review_enabled: bool = True
     planner_plan_review_max_iterations: int = 2
+    table_critic_enabled: bool = False
+    table_critic_max_iterations: int = 2
+    table_rendered_review_enabled: bool = False
     writer_structure_contract_enabled: bool = True
     review_structure_gate_enabled: bool = True
     structure_gate_min_paragraph_threshold: int = 5

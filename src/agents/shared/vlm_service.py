@@ -38,6 +38,10 @@ class TableAnalysis(BaseModel):
     message: str = ""
     is_wide: bool = False
     suggested_section: str = ""
+    readability: str = "unknown"
+    shrink_severity: str = "none"
+    span_confidence: float = 0.0
+    formatting_issues: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -74,16 +78,33 @@ Determine:
 1. **semantic_role**: What role does this table play? Choose one:
    main_results, ablation, dataset_stats, comparison, hyperparameter, general
 2. **message**: In one sentence, what does this table demonstrate?
-3. **is_wide**: Should this table span both columns? (true if >5 columns or complex layout)
+3. **is_wide**: Should this table span both columns? (true if >5 columns, complex layout, or visually wide content)
 4. **suggested_section**: Which section should this table appear in?
    Choose: method, experiment, result, discussion
+5. **readability**: Choose readable, marginal, unreadable
+6. **shrink_severity**: Choose none, mild, severe
+7. **span_confidence**: Confidence from 0.0 to 1.0 that the span decision is correct
+8. **formatting_issues**: List table-specific issues. Use types:
+   wrong_span, unreadable_shrinkage, caption_overlap, body_overlap, margin_overflow,
+   typography_inconsistent, other. Severity must be blocking, warning, or info.
 
 Return ONLY this JSON:
 {
     "semantic_role": "<role>",
     "message": "<one sentence>",
     "is_wide": <true/false>,
-    "suggested_section": "<section>"
+    "suggested_section": "<section>",
+    "readability": "<readable/marginal/unreadable>",
+    "shrink_severity": "<none/mild/severe>",
+    "span_confidence": <0.0-1.0>,
+    "formatting_issues": [
+        {
+            "type": "<issue_type>",
+            "severity": "<blocking/warning/info>",
+            "description": "<evidence-backed description>",
+            "confidence": <0.0-1.0>
+        }
+    ]
 }"""
 
 
@@ -192,6 +213,10 @@ class VLMService:
             message=parsed.get("message", ""),
             is_wide=parsed.get("is_wide", False),
             suggested_section=parsed.get("suggested_section", ""),
+            readability=parsed.get("readability", "unknown"),
+            shrink_severity=parsed.get("shrink_severity", "none"),
+            span_confidence=float(parsed.get("span_confidence", 0.0) or 0.0),
+            formatting_issues=parsed.get("formatting_issues", []) or [],
         )
 
     # ------------------------------------------------------------------

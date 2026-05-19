@@ -822,6 +822,37 @@ def validate_figure_layout_contract(
     return errors
 
 
+def validate_table_layout_contract(
+    generated_sections: Dict[str, str],
+    paper_plan: Any,
+    tables: Optional[List["TableSpec"]],
+    *,
+    template_guide: Any = None,
+    column_format: Optional[str] = None,
+) -> List[str]:
+    """
+    Validate deterministic table layout contracts before final compilation.
+
+    This mirrors ``validate_figure_layout_contract`` while delegating the table
+    evidence model to the shared table converter so deterministic, preview, and
+    final-review stages use the same payload shape.
+    """
+    fmt = _column_format_from_policy(
+        template_guide=template_guide,
+        column_format=column_format,
+    )
+    if fmt != "double":
+        return []
+
+    from ..shared.table_converter import validate_table_layout_contract as _validate
+
+    return _validate(
+        generated_sections,
+        paper_plan=paper_plan,
+        tables=tables,
+    )
+
+
 def detect_contextless_figure_pages(
     pdf_path: Optional[str],
     latex_dir: Optional[str],
