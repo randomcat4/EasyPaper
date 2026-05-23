@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 from typing import Any, Dict, List
 
 from ..shared.asset_paths import format_resolution_error, resolve_asset_path
@@ -110,6 +111,48 @@ def validate_file_paths(metadata: "PaperMetaData") -> List[str]:
             errors.append(f"Table {tbl.id} has no file_path or content")
 
     return errors
+
+
+def resolve_direct_metadata_paths(raw: Dict[str, Any], base: Path, repo: Path) -> Dict[str, Any]:
+    """
+    Resolve direct metadata-file asset paths before request validation.
+
+    Figure/table paths prefer ``materials_root`` when provided, then the
+    metadata file directory. Template paths keep metadata-directory precedence
+    with repository-root fallback for shared templates.
+    """
+    materials_root = raw.get("materials_root")
+    for fig in raw.get("figures") or []:
+        fp = fig.get("file_path")
+        if fp and not Path(fp).is_absolute():
+            resolved = resolve_asset_path(
+                fp,
+                materials_root=materials_root,
+                fallback_base=str(base),
+            )
+            fig["file_path"] = str(Path(resolved.resolved_path or fp).resolve())
+
+    for tab in raw.get("tables") or []:
+        fp = tab.get("file_path")
+        if fp and not Path(fp).is_absolute():
+            resolved = resolve_asset_path(
+                fp,
+                materials_root=materials_root,
+                fallback_base=str(base),
+            )
+            tab["file_path"] = str(Path(resolved.resolved_path or fp).resolve())
+
+    tpl = raw.get("template_path")
+    if tpl and not Path(tpl).is_absolute():
+        base_tpl = (base / tpl).resolve()
+        repo_tpl = (repo / tpl).resolve()
+        raw["template_path"] = str(base_tpl if base_tpl.is_file() else repo_tpl)
+
+    out_dir = raw.get("output_dir")
+    if out_dir and not Path(out_dir).is_absolute():
+        raw["output_dir"] = str((base / out_dir).resolve())
+
+    return raw
 
 
 def convert_figures_for_latex(metadata: "PaperMetaData") -> int:

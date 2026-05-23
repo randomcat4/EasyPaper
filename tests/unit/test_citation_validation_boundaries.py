@@ -1,13 +1,12 @@
 import pytest
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "experiments"))
-
-from experiments._ignored_legacy.generate_one import _resolve_direct_metadata_paths
 from src.agents.metadata_agent.models import PaperMetaData, TableSpec
-from src.agents.metadata_agent.metadata_utils import validate_file_paths
+from src.agents.metadata_agent.metadata_utils import (
+    resolve_direct_metadata_paths,
+    validate_file_paths,
+)
 from src.agents.metadata_agent.assembly_helper import validate_and_merge_new_references
 from src.agents.metadata_agent.citation_grounding import (
     CitationGroundingCoordinator,
@@ -117,7 +116,7 @@ def test_direct_metadata_paths_prefer_materials_root(tmp_path):
         "tables": [{"file_path": "tables/t.csv"}],
     }
 
-    resolved = _resolve_direct_metadata_paths(raw, base=metadata_dir, repo=tmp_path)
+    resolved = resolve_direct_metadata_paths(raw, base=metadata_dir, repo=tmp_path)
 
     assert resolved["figures"][0]["file_path"] == str(materials_root / "figures" / "f.png")
     assert resolved["tables"][0]["file_path"] == str(materials_root / "tables" / "t.csv")
