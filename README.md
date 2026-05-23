@@ -29,11 +29,19 @@ EasyPaper can be used in two modes:
 
 ## Quickstart (SDK mode)
 
-1. Install core dependencies:
+1. Install dependencies:
 
 ```bash
+# Minimal SDK install
 pip install -e .
+
+# Recommended SDK install for full paper-generation features
+pip install -e ".[docling,images]"
 ```
+
+The SDK runs in-process and does not require the FastAPI server. The recommended
+`docling,images` extras add PDF full-text analysis and image-generation support
+used by richer planning, reference analysis, exemplar analysis, and visual assets.
 
 2. Copy the example config and fill in your API keys:
 
@@ -121,10 +129,23 @@ python scripts/generate_paper.py --input economist_example/metadata.json
 ## Optional Dependencies
 
 ```bash
-pip install -e ".[dev]"    # pytest, ipython, etc.
-pip install -e ".[vlm]"    # Claude VLM review support
-pip install -e ".[server]" # FastAPI + uvicorn
+pip install -e ".[docling]"        # Docling PDF parsing and full-text reference analysis
+pip install -e ".[images]"         # image-generation support
+pip install -e ".[docling,images]" # recommended SDK extras for richer generation
+pip install -e ".[vlm]"            # Claude VLM review support
+pip install -e ".[server]"         # FastAPI + uvicorn
+pip install -e ".[dev]"            # pytest, ipython, etc.
 ```
+
+Use the same extras without `-e .` when installing the published package, for
+example `pip install "easypaper[docling,images]"`.
+
+Docling is not a separate backend service that must be started. It is an
+optional Python dependency that EasyPaper imports only when PDF parsing is used.
+If `tools.docling.enabled: true`, `exemplar.enabled: true` with PDF exemplars,
+or standalone SDK calls such as `EasyPaper.parse_pdf()` are used, install the
+Docling extra first. Server mode is separate and is needed only for FastAPI
+integrations.
 
 ## Config
 
