@@ -98,9 +98,7 @@ sudo dnf install poppler-utils
 
 ## Quick Start
 
-**Recommended workflow:** Prepare a `metadata.json` (see [`examples/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/meta.json)), load it as `PaperGenerationRequest.model_validate(json.loads(...))`, then extract `metadata = request.to_metadata()` and build `options` manually. (The SDK does not have `to_generate_options()`.)
-
-Note: `PaperGenerationRequest` does not have `model_validate_json_file()` — use `json.loads(Path(...).read_text())` first.
+**Recommended workflow:** Prepare a `metadata.json` (see [`examples/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/meta.json) for schema shape), load it as `PaperGenerationRequest.model_validate(json.loads(...))`, then extract `metadata = request.to_metadata()` and build the `EasyPaper.generate(...)` keyword options from request fields.
 
 **Typesetter behavior (SDK + Server):** PDF compilation prefers in-process Typesetter when available (SDK self-contained). If no local peer is available, EasyPaper falls back to the HTTP Typesetter endpoint (`AGENTSYS_SELF_URL`).
 
@@ -115,7 +113,27 @@ from easypaper import EasyPaper, PaperGenerationRequest
 async def main():
     ep = EasyPaper(config_path=str(Path("configs/dev.yaml").resolve()))
 
-    request = PaperGenerationRequest.model_validate(json.loads(Path("metadata.json").read_text(encoding="utf-8")))
+    metadata_path = Path("metadata.json").resolve()
+    raw = json.loads(metadata_path.read_text(encoding="utf-8"))
+
+    def metadata_relative_path(value: str) -> str:
+        candidate = Path(value).expanduser()
+        if candidate.is_absolute():
+            return str(candidate)
+        return str((metadata_path.parent / candidate).resolve())
+
+    if not raw.get("materials_root"):
+        raw["materials_root"] = str(metadata_path.parent)
+    if raw.get("template_path"):
+        raw["template_path"] = metadata_relative_path(raw["template_path"])
+    if (
+        isinstance(raw.get("code_repository"), dict)
+        and raw["code_repository"].get("type") == "local_dir"
+        and raw["code_repository"].get("path")
+    ):
+        raw["code_repository"]["path"] = metadata_relative_path(raw["code_repository"]["path"])
+
+    request = PaperGenerationRequest.model_validate(raw)
     metadata = request.to_metadata()
     options = {
         "compile_pdf": request.compile_pdf,
@@ -140,7 +158,7 @@ from easypaper import EasyPaper, PaperMetaData
 
 async def main():
     ep = EasyPaper(config_path="configs/dev.yaml")
-    
+
     metadata = PaperMetaData(
         title="My Paper Title",
         idea_hypothesis="...",
@@ -149,7 +167,7 @@ async def main():
         experiments="...",
         references=["@article{...}"],
     )
-    
+
     result = await ep.generate(metadata)
     print(f"Status: {result.status}, Words: {result.total_word_count}")
 
@@ -185,6 +203,16 @@ The pipeline scans files, extracts fragments, synthesizes prose (`idea_hypothesi
 
 For the full parameter reference and cost-control guidance, see `plugins/easypaper/skills/easypaper-paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder".
 
+### Path handling
+
+- Metadata files should use relative paths where practical.
+- Figure/table asset paths resolve through `materials_root` first, then the current working directory.
+- For metadata loaded from a file, set `materials_root` to the metadata file parent when it is missing.
+- Normalize `template_path` and local `code_repository.path` relative to the metadata file parent before SDK execution.
+- Folder-generated metadata uses an absolute `materials_root` plus relative POSIX figure/table paths.
+- `enable_review` controls the text review/revision loop and defaults to `true`.
+- `enable_vlm_review` controls VLM/PDF visual review and page-overflow checks and defaults to `false`.
+
 ## Key Reference Files
 
 When working with EasyPaper, refer to these files in the repository:
@@ -206,7 +234,9 @@ When working with EasyPaper, refer to these files in the repository:
 
 - [`configs/example.yaml`](https://github.com/PinkGranite/EasyPaper/blob/master/configs/example.yaml) - Complete configuration template
 - [`economist_example/metadata.json`](https://github.com/PinkGranite/EasyPaper/blob/master/economist_example/metadata.json) - Full metadata example with all fields
-- [`user_case/`](https://github.com/PinkGranite/EasyPaper/tree/master/user_case) - Standalone usage example
+- [`examples/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/meta.json) - Placeholder metadata schema/template
+- [`examples/template/`](https://github.com/PinkGranite/EasyPaper/tree/master/examples/template) - Self-contained runnable sample project
+- [`examples/sdk_demo.py`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/sdk_demo.py) - SDK file-loading and generation example
 - [`README.md`](https://github.com/PinkGranite/EasyPaper/blob/master/README.md) - Main documentation
 - [`AGENTS.md`](https://github.com/PinkGranite/EasyPaper/blob/master/AGENTS.md) - Repository-level agent instructions
 
@@ -218,7 +248,7 @@ When working with EasyPaper, refer to these files in the repository:
 **Optional**:
 - `style_guide` (venue name), `target_pages`, `template_path`, `figures`, `tables`, `code_repository`, `export_prompt_traces`
 
-See [`examples/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/meta.json) and [`economist_example/metadata.json`](https://github.com/PinkGranite/EasyPaper/blob/master/economist_example/metadata.json) for full examples. Treat `examples/meta.json` as a full `PaperGenerationRequest` sample: use `PaperGenerationRequest.model_validate(json.loads(Path(...).read_text()))`, then `request.to_metadata()` and build options manually.
+See [`examples/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/meta.json) for schema shape, [`examples/template/meta.json`](https://github.com/PinkGranite/EasyPaper/blob/master/examples/template/meta.json) for a runnable self-contained sample, and [`economist_example/metadata.json`](https://github.com/PinkGranite/EasyPaper/blob/master/economist_example/metadata.json) for a larger repo-root example.
 
 ## Final PDF Selection
 

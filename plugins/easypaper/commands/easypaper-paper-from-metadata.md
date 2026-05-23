@@ -1,68 +1,92 @@
-Generate a paper directly from metadata using EasyPaper Python SDK.
+Generate a paper directly from metadata using the EasyPaper Python SDK.
 
-## Execution contract
+## Execution Contract
 
-0. **Optional pre-step — generate metadata from a materials folder**:
-   If the user has a folder of research materials instead of a `metadata.json`, run:
-   ```python
-   metadata = await ep.generate_metadata_from_folder(
-       folder_path, max_figures=12, max_tables=12,
-       vision_enrich_figures=True,
-   )
-   ```
-   Then skip step 1 and go directly to step 2 with the returned `PaperMetaData`.
-   See `skills/easypaper-paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder" for the full parameter table, cost-control, and path-handling notes.
+0. Optional pre-step: if the user has a research-materials folder instead of metadata JSON, run:
 
-1. **Recommended**: Have the user prepare a `metadata.json` (see `examples/meta.json` for schema), then load and run:
-   - Parse request:
-     ```python
-     import json
-     from pathlib import Path
-     raw = json.loads(Path("metadata.json").read_text(encoding="utf-8"))
-     request = PaperGenerationRequest.model_validate(raw)
-     ```
-   - Build SDK inputs: `metadata = request.to_metadata()` and build `options` from request fields (SDK does not have `to_generate_options()`)
-   - Generate: `result = await ep.generate(metadata, **options)`
-   - Ensure all paths in the file are absolute (or convert with `Path(...).resolve()`).
+```python
+metadata = await ep.generate_metadata_from_folder(
+    folder_path,
+    max_figures=12,
+    max_tables=12,
+    vision_enrich_figures=True,
+)
+```
 
-2. **Use the `easypaper-paper-from-metadata` skill** which handles the complete workflow:
-   - Check if user has complete metadata (file or JSON object)
-   - If missing or incomplete, collect interactively
-   - Validate metadata against `examples/meta.json` structure
-   - **IMPORTANT**: Ensure all paths in metadata are absolute paths (template_path, figures[].file_path, code_repository.path, output_dir)
-   - Generate paper using EasyPaper SDK directly
+Then generate from the returned `PaperMetaData`.
 
-3. **The skill will**:
-   - Import EasyPaper: `from easypaper import EasyPaper, PaperMetaData, PaperGenerationRequest`
-   - Initialize with config: `ep = EasyPaper(config_path="...")` (config path should be absolute)
-   - Prefer loading from file via `PaperGenerationRequest.model_validate(json.loads(...))`, then use `to_metadata()` and build options manually; otherwise build or convert to `PaperMetaData` (with all paths absolute).
-   - Generate: `result = await ep.generate(metadata, **options)`
-   - PDF compile path: prefer in-process Typesetter; fallback to HTTP Typesetter endpoint if peer is unavailable.
-   - Report results with absolute file paths and summary
-   - Select final PDF using this priority:
-     1. `result.pdf_path`
-     2. `result.output_path/iteration_*_final/**/*.pdf`
-     3. latest `result.output_path/iteration_*` directory PDF
-     4. `result.output_path/paper.pdf`
-   - If no PDF is found, report final PDF unavailable and include compile error summary.
+1. For metadata JSON, load it as a request model:
 
-## Path Requirements
+```python
+import json
+from pathlib import Path
+from easypaper import EasyPaper, PaperGenerationRequest
 
-**All paths must be absolute**:
-- `template_path`: Absolute path to LaTeX template
-- `figures[].file_path`: Absolute paths to figure files
-- `code_repository.path`: Absolute path (if type is local_dir)
-- `output_dir`: Absolute path to output directory
-- `config_path`: Absolute path to config file
+metadata_path = Path("metadata.json").resolve()
+raw = json.loads(metadata_path.read_text(encoding="utf-8"))
 
-If user provides relative paths, convert them to absolute paths using `pathlib.Path.resolve()` before use.
+def metadata_relative_path(value: str) -> str:
+    candidate = Path(value).expanduser()
+    if candidate.is_absolute():
+        return str(candidate)
+    return str((metadata_path.parent / candidate).resolve())
 
-## Fallback behavior
+if not raw.get("materials_root"):
+    raw["materials_root"] = str(metadata_path.parent)
+if raw.get("template_path"):
+    raw["template_path"] = metadata_relative_path(raw["template_path"])
+if (
+    isinstance(raw.get("code_repository"), dict)
+    and raw["code_repository"].get("type") == "local_dir"
+    and raw["code_repository"].get("path")
+):
+    raw["code_repository"]["path"] = metadata_relative_path(raw["code_repository"]["path"])
 
-- **Missing required fields**: Skill automatically collects missing information interactively
-- **Invalid metadata format**: Show validation errors and guide user to correct format (reference `examples/meta.json`)
-- **Relative paths detected**: Automatically convert to absolute paths and inform user
-- **Package not installed**: Use `easypaper-setup-environment` skill first
-- **Config missing**: Ask user for config path or use default (ensure absolute path)
+request = PaperGenerationRequest.model_validate(raw)
+metadata = request.to_metadata()
+options = {
+    "output_dir": request.output_dir,
+    "save_output": request.save_output,
+    "compile_pdf": request.compile_pdf,
+    "figures_source_dir": request.figures_source_dir,
+    "target_pages": request.target_pages,
+    "enable_review": request.enable_review,
+    "max_review_iterations": request.max_review_iterations,
+    "enable_planning": request.enable_planning,
+    "enable_exemplar": request.enable_exemplar,
+    "enable_vlm_review": request.enable_vlm_review,
+    "enable_user_feedback": request.enable_user_feedback,
+    "artifacts_prefix": request.artifacts_prefix or "",
+}
+
+result = await EasyPaper(config_path=str(Path("configs/openrouter.yaml").resolve())).generate(
+    metadata,
+    **options,
+)
+```
+
+2. Validate the metadata before generation:
+   - Required prose fields are non-empty: `title`, `idea_hypothesis`, `method`, `data`, `experiments`.
+   - `references` may be empty, but warn the user because citation quality will be weaker.
+   - Figure ids start with `fig:` and table ids start with `tab:`.
+   - Folder-generated metadata has absolute `materials_root` and relative POSIX figure/table paths.
+   - Figure/table counts stay within the selected `max_figures` / `max_tables` caps.
+
+## Path Handling
+
+- Metadata should use relative paths where practical.
+- Figure/table `file_path` values resolve from `materials_root` first, then current working directory.
+- Metadata file loaders should set `materials_root` to the metadata file parent when it is omitted.
+- `template_path` and local `code_repository.path` should be normalized against the metadata file parent before SDK execution.
+- `output_dir` is an optional runtime setting; use the metadata value or a command-line override.
+- Resolve `config_path` before constructing `EasyPaper`.
+
+## Fallback Behavior
+
+- Missing required fields: collect missing information interactively.
+- Invalid metadata format: show validation errors and reference `examples/meta.json`.
+- Package not installed: use `easypaper-setup-environment`.
+- Config missing: ask for config path or use the default config path if present.
+- Final PDF selection: prefer `result.pdf_path`, then `iteration_*_final/**/*.pdf`, latest `iteration_*`, then `paper.pdf`.
 
 $ARGUMENTS

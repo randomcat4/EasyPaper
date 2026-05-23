@@ -508,6 +508,25 @@ class MetaDataAgent(ReActAgent):
     # prepare_plan: Phase 0 only — returns a serializable PlanResult
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _build_default_no_planning_plan(metadata: PaperMetaData) -> Dict[str, Any]:
+        """
+        Build a validation-only plan shape that resumes via the planless path.
+        """
+        plan = PaperPlan(
+            title=metadata.title,
+            sections=[
+                SectionPlan(section_type="introduction", section_title="Introduction"),
+                SectionPlan(section_type="related_work", section_title="Related Work"),
+                SectionPlan(section_type="method", section_title="Methodology"),
+                SectionPlan(section_type="experiment", section_title="Experiments"),
+                SectionPlan(section_type="result", section_title="Results"),
+            ],
+        )
+        payload = plan.model_dump()
+        payload["_easypaper_no_planning"] = True
+        return payload
+
     async def prepare_plan(
         self,
         metadata: PaperMetaData,
@@ -1166,8 +1185,12 @@ class MetaDataAgent(ReActAgent):
                     fallback_base_path=fallback_base_path,
                 )
 
+            result_plan_payload = paper_plan.model_dump() if paper_plan else {}
+            if not result_plan_payload and not errors:
+                result_plan_payload = self._build_default_no_planning_plan(metadata)
+
             return PlanResult(
-                paper_plan=paper_plan.model_dump() if paper_plan else {},
+                paper_plan=result_plan_payload,
                 evidence_dag=evidence_dag.to_serializable() if evidence_dag else None,
                 research_context=research_context,
                 code_context=code_context,
@@ -1280,7 +1303,7 @@ class MetaDataAgent(ReActAgent):
                 )
 
         paper_plan: Optional[PaperPlan] = None
-        if plan_result.paper_plan:
+        if plan_result.paper_plan and not plan_result.paper_plan.get("_easypaper_no_planning"):
             paper_plan = PaperPlan(**plan_result.paper_plan)
 
         evidence_dag: Optional[EvidenceDAG] = None
@@ -1503,6 +1526,7 @@ class MetaDataAgent(ReActAgent):
 
             # Reference Usage Validation
             self._validate_ref_usage(generated_sections, ref_pool)
+            orchestration_canonical_bibtex = ref_pool.to_bibtex()
 
             # Review Orchestration
             update_usage_tracker_context(agent="ReviewerAgent", phase="review")
@@ -1517,6 +1541,7 @@ class MetaDataAgent(ReActAgent):
                 compile_pdf=compile_pdf, enable_vlm_review=enable_vlm_review,
                 target_pages=target_pages, paper_dir=paper_dir,
                 memory=memory, evidence_dag=evidence_dag, template_guide=template_guide,
+                canonical_bibtex=orchestration_canonical_bibtex,
             )
             generated_sections = orchestration_result.generated_sections
             sections_results = orchestration_result.sections_results

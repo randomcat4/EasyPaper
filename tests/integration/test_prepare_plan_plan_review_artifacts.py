@@ -13,7 +13,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from src.agents.metadata_agent.metadata_agent import MetaDataAgent
-from src.agents.metadata_agent.models import FigureSpec, PaperMetaData
+from src.agents.metadata_agent.models import FigureSpec, PaperMetaData, SectionResult
+from src.agents.metadata_agent.orchestrator import ReviewOrchestrationResult
 from src.agents.planner_agent.models import (
     PaperPlan,
     ParagraphPlan,
@@ -315,3 +316,122 @@ async def test_prepare_plan_regenerates_broken_auto_generated_figure_before_vali
     assert (
         Path(prepared.materials_root) / prepared.figures[0].file_path
     ).is_file()
+
+
+@pytest.mark.integration
+async def test_prepare_plan_without_planning_preserves_planless_generation_defaults(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    metadata = _minimal_metadata()
+    model = ModelConfig(
+        model_name="stub-model",
+        api_key="stub-key",
+        base_url="http://127.0.0.1:9",
+    )
+    agent = MetaDataAgent(
+        model,
+        tools_config=ToolsConfig(enabled=False, available_tools=[]),
+    )
+
+    plan_result = await agent.prepare_plan(
+        metadata=metadata,
+        template_path=None,
+        target_pages=None,
+        enable_planning=False,
+        enable_exemplar=False,
+        save_output=False,
+        output_dir=str(tmp_path / "paper"),
+    )
+
+    assert plan_result.errors == []
+    assert [section["section_type"] for section in plan_result.paper_plan["sections"]] == [
+        "introduction",
+        "related_work",
+        "method",
+        "experiment",
+        "result",
+    ]
+
+    generated_body_order: list[str] = []
+    synthesis_order: list[str] = []
+    orchestration_paper_plans: list[object] = []
+    compile_paper_plans: list[object] = []
+
+    async def _fake_introduction(*_args: object, **kwargs: object) -> SectionResult:
+        assert kwargs["section_plan"] is None
+        return SectionResult(
+            section_type="introduction",
+            section_title="Introduction",
+            status="ok",
+            latex_content="Introduction content.",
+            word_count=12,
+        )
+
+    async def _fake_body_section(**kwargs: object) -> SectionResult:
+        assert kwargs["section_plan"] is None
+        section_type = str(kwargs["section_type"])
+        generated_body_order.append(section_type)
+        return SectionResult(
+            section_type=section_type,
+            section_title=section_type.title(),
+            status="ok",
+            latex_content=f"{section_type.title()} content.",
+            word_count=10,
+        )
+
+    async def _fake_synthesis_section(**kwargs: object) -> SectionResult:
+        section_type = str(kwargs["section_type"])
+        synthesis_order.append(section_type)
+        return SectionResult(
+            section_type=section_type,
+            section_title=section_type.title(),
+            status="ok",
+            latex_content=f"{section_type.title()} content.",
+            word_count=8,
+        )
+
+    async def _fake_orchestration(**kwargs: object) -> ReviewOrchestrationResult:
+        orchestration_paper_plans.append(kwargs["paper_plan"])
+        return ReviewOrchestrationResult(
+            generated_sections=kwargs["generated_sections"],
+            sections_results=kwargs["sections_results"],
+            review_iterations=0,
+            target_word_count=None,
+            final_pdf_path=None,
+            final_sections_fingerprint=None,
+            errors=[],
+            warnings=[],
+        )
+
+    async def _fake_compile_pdf(**kwargs: object):
+        compile_paper_plans.append(kwargs["paper_plan"])
+        output_dir = Path(str(kwargs["output_dir"]))
+        output_dir.mkdir(parents=True, exist_ok=True)
+        pdf_path = output_dir / "main.pdf"
+        pdf_path.write_bytes(b"%PDF-1.4\n")
+        return str(pdf_path), str(output_dir), [], {}
+
+    monkeypatch.setattr(agent, "_generate_introduction", AsyncMock(side_effect=_fake_introduction))
+    monkeypatch.setattr(agent, "_generate_body_section", AsyncMock(side_effect=_fake_body_section))
+    monkeypatch.setattr(
+        agent,
+        "_generate_synthesis_section",
+        AsyncMock(side_effect=_fake_synthesis_section),
+    )
+    monkeypatch.setattr(agent._orchestrator, "_run_review_orchestration", _fake_orchestration)
+    monkeypatch.setattr(agent, "_compile_pdf", AsyncMock(side_effect=_fake_compile_pdf))
+
+    result = await agent.execute_generation(
+        plan_result=plan_result,
+        enable_review=False,
+        compile_pdf=True,
+        save_output=False,
+        output_dir=str(tmp_path / "paper"),
+    )
+
+    assert result.status == "ok"
+    assert generated_body_order == ["related_work", "method", "experiment", "result"]
+    assert synthesis_order == ["abstract"]
+    assert orchestration_paper_plans == [None]
+    assert compile_paper_plans == [None]

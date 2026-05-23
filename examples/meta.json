@@ -1,0 +1,30 @@
+{
+  "title": "PUT YOUR PAPER TITLE HERE",
+  "idea_hypothesis": "PUT YOUR CORE RESEARCH QUESTION OR HYPOTHESIS HERE",
+  "method": "PUT YOUR METHOD, MODEL, ALGORITHM, OR STUDY DESIGN HERE",
+  "data": "PUT YOUR DATA SOURCES, MATERIALS, OR VALIDATION SETUP HERE",
+  "experiments": "PUT YOUR MAIN RESULTS, COMPARISONS, ABLATIONS, AND INTERPRETATION HERE",
+  "references": [
+    "PUT YOUR BIBTEX ENTRY OR CITATION STRING HERE"
+  ],
+  "figures": [],
+  "tables": [],
+  "enable_figure_supplementation": false,
+  "materials_root": null,
+  "figures_source_dir": null,
+  "template_path": null,
+  "style_guide": "PUT YOUR VENUE OR STYLE GUIDE HERE",
+  "target_pages": null,
+  "compile_pdf": true,
+  "enable_review": true,
+  "enable_vlm_review": false,
+  "max_review_iterations": 3,
+  "enable_planning": true,
+  "enable_exemplar": false,
+  "enable_user_feedback": false,
+  "code_repository": null,
+  "export_prompt_traces": false,
+  "save_output": true,
+  "output_dir": null,
+  "artifacts_prefix": null
+}

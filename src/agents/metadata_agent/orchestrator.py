@@ -245,6 +245,7 @@ class ReviewOrchestrator:
         memory: Optional[SessionMemory] = None,
         evidence_dag: Optional[EvidenceDAG] = None,
         template_guide: Optional[Any] = None,
+        canonical_bibtex: Optional[str] = None,
     ) -> ReviewOrchestrationResult:
         """
         Run unified review orchestration across reviewer and VLM.
@@ -540,6 +541,7 @@ class ReviewOrchestrator:
                     figures=metadata.figures,
                     metadata_tables=metadata.tables,
                     template_guide=template_guide,
+                    canonical_bibtex=canonical_bibtex,
                 )
                 if pdf_result_path:
                     pdf_path = pdf_result_path
@@ -1051,6 +1053,7 @@ class ReviewOrchestrator:
                     figures=metadata.figures,
                     metadata_tables=metadata.tables,
                     template_guide=template_guide,
+                    canonical_bibtex=canonical_bibtex,
                 )
                 if final_pdf:
                     pdf_path = final_pdf

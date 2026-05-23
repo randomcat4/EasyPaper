@@ -14,6 +14,7 @@ import pytest
 
 from src.agents.metadata_agent.metadata_agent import MetaDataAgent
 from src.agents.metadata_agent.models import FigureSpec, PaperMetaData, PlanResult, SectionResult
+from src.agents.metadata_agent.orchestrator import ReviewOrchestrationResult
 from src.agents.planner_agent.models import PaperPlan, SectionPlan
 from src.agents.shared.reference_pool import ReferencePool
 from src.agents.shared.session_memory import ReviewRecord
@@ -103,7 +104,7 @@ def _patch_generation_flow(
     )
 
     if mock_orchestration:
-        async def _fake_orchestration(**kwargs: object):
+        async def _fake_orchestration(**kwargs: object) -> ReviewOrchestrationResult:
             if add_review_iteration:
                 memory = kwargs.get("memory")
                 if memory is not None:
@@ -118,13 +119,15 @@ def _patch_generation_flow(
                             },
                         ),
                     )
-            return (
-                kwargs["generated_sections"],
-                kwargs["sections_results"],
-                0,
-                None,
-                None,
-                [],
+            return ReviewOrchestrationResult(
+                generated_sections=kwargs["generated_sections"],
+                sections_results=kwargs["sections_results"],
+                review_iterations=0,
+                target_word_count=None,
+                final_pdf_path=None,
+                final_sections_fingerprint=None,
+                errors=[],
+                warnings=[],
             )
 
         monkeypatch.setattr(agent._orchestrator, "_run_review_orchestration", _fake_orchestration)

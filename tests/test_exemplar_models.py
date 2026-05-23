@@ -211,11 +211,20 @@ class TestPaperGenerationRequestExemplarField:
 
 
 class TestPlanResultExemplarField:
+    @staticmethod
+    def _minimal_valid_plan() -> dict:
+        return {
+            "title": "Minimal Plan",
+            "sections": [
+                {"section_type": "introduction", "section_title": "Introduction"},
+            ],
+        }
+
     def test_exemplar_analysis_default_none(self):
-        pr = PlanResult(paper_plan={})
+        pr = PlanResult(paper_plan=self._minimal_valid_plan())
         assert pr.exemplar_analysis is None
 
     def test_exemplar_analysis_set(self):
         ea_dict = {"ref_id": "x", "title": "X", "venue": "Nature"}
-        pr = PlanResult(paper_plan={}, exemplar_analysis=ea_dict)
+        pr = PlanResult(paper_plan=self._minimal_valid_plan(), exemplar_analysis=ea_dict)
         assert pr.exemplar_analysis == ea_dict
