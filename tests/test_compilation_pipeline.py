@@ -20,6 +20,8 @@ from typing import Dict, List
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +142,25 @@ class TestValidateCompiledTexStructure:
         assert "missing_or_empty_title" in errors
 
 
+class TestMetadataMainTexValidation:
+    """Metadata-side post-compile validation must match typesetter semantics."""
+
+    def test_validate_main_tex_structure_accepts_icmltitle(self):
+        from src.agents.metadata_agent.latex_helpers import validate_main_tex_structure
+
+        work_dir = Path(tempfile.mkdtemp(prefix="metadata_main_tex_"))
+        try:
+            main_tex = work_dir / "main.tex"
+            main_tex.write_text(
+                r"\icmltitle{My ICML Paper}\begin{abstract}Abstract.\end{abstract}",
+                encoding="utf-8",
+            )
+            errors = validate_main_tex_structure(main_tex)
+            assert "missing_or_empty_title" not in errors
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # 2. compile_latex — diagnostic files on failure
 # ---------------------------------------------------------------------------
@@ -193,31 +214,101 @@ class TestCompileLatexDiagnosticsOnFailure:
             shutil.rmtree(work_dir, ignore_errors=True)
             shutil.rmtree(output_dir, ignore_errors=True)
 
-    def test_save_diagnostics_on_failure(self):
-        """Even when compilation fails (no main.pdf), main.tex and main.log
-        should be saved to output_dir for post-mortem debugging."""
-        from src.agents.typesetter_agent.typesetter_agent import TypesetterAgent
 
-        work_dir = self._make_work_dir()
-        output_dir = tempfile.mkdtemp(prefix="ts_out_")
+class TestPostTypesetterCompile:
+    @pytest.mark.asyncio
+    async def test_missing_pdf_path_returns_compile_errors(self):
+        from src.agents.metadata_agent.compile_support import post_typesetter_compile
+
+        class _FakeResponse:
+            status_code = 200
+            text = "ok"
+
+            @staticmethod
+            def json():
+                return {
+                    "status": "ok",
+                    "result": {
+                        "pdf_path": None,
+                        "source_path": "/tmp/fake-source",
+                        "errors": ["latex failed"],
+                        "section_errors": {"method": ["bad env"]},
+                    },
+                }
+
+        class _FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def post(self, *args, **kwargs):
+                return _FakeResponse()
+
+        import src.agents.metadata_agent.compile_support as mod
+
+        original = mod.httpx.AsyncClient
+        mod.httpx.AsyncClient = lambda *args, **kwargs: _FakeClient()
         try:
-            ts = TypesetterAgent.__new__(TypesetterAgent)
-            ts._save_diagnostics_on_failure(work_dir, output_dir)
-
-            assert (Path(output_dir) / "main.tex").exists(), (
-                "main.tex not saved on failure — iteration dir stays empty"
+            pdf_path, latex_path, errors, section_errors = await post_typesetter_compile(
+                payload={},
+                request_id="req-1",
+                self_url="http://example.test",
             )
-            assert (Path(output_dir) / "main.log").exists(), (
-                "main.log not saved on failure — no way to debug"
-            )
-            sec_out = Path(output_dir) / "sections"
-            assert sec_out.exists(), (
-                "sections/ not saved on failure"
-            )
-            assert (sec_out / "introduction.tex").exists()
         finally:
-            shutil.rmtree(work_dir, ignore_errors=True)
-            shutil.rmtree(output_dir, ignore_errors=True)
+            mod.httpx.AsyncClient = original
+
+        assert pdf_path is None
+        assert latex_path is None
+        assert errors == ["latex failed"]
+        assert section_errors == {"method": ["bad env"]}
+
+
+class TestTypesetterLegacyCompileEndpoint:
+    def test_router_accepts_legacy_latex_content_payload(self):
+        from src.agents.typesetter_agent.router import create_typesetter_router
+
+        captured = {}
+
+        class _FakeTypesetter:
+            async def run(self, **kwargs):
+                captured.update(kwargs)
+                return {
+                    "compilation_result": {
+                        "success": True,
+                        "pdf_path": "/tmp/out.pdf",
+                        "source_path": "/tmp",
+                        "errors": [],
+                        "warnings": [],
+                        "attempts": 1,
+                        "section_files": {},
+                        "section_errors": {},
+                    }
+                }
+
+        app = FastAPI()
+        app.include_router(create_typesetter_router(_FakeTypesetter()))
+        client = TestClient(app)
+
+        response = client.post(
+            "/agent/typesetter/compile",
+            json={
+                "request_id": "req-legacy",
+                "payload": {
+                    "latex_content": r"\documentclass{article}\begin{document}Hello\end{document}",
+                    "template_config": {"paper_title": "Demo"},
+                    "canonical_bibtex": "@article{core2024, title={Core Paper}}",
+                },
+            },
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "ok"
+        assert captured["latex_content"].startswith(r"\documentclass")
+        assert captured["sections"] is None
+        assert captured["canonical_bibtex"] == "@article{core2024, title={Core Paper}}"
 
     def test_compile_latex_calls_diagnostics_on_failure(self):
         """compile_latex should call _save_diagnostics_on_failure when
@@ -260,6 +351,90 @@ class TestCompileLatexDiagnosticsOnFailure:
             assert len(data["errors"]) == 1
         finally:
             shutil.rmtree(output_dir, ignore_errors=True)
+
+    @pytest.mark.asyncio
+    async def test_typesetter_writes_canonical_bibtex_before_compile(self, tmp_path: Path):
+        from src.agents.typesetter_agent.typesetter_agent import TypesetterAgent
+
+        agent = TypesetterAgent.__new__(TypesetterAgent)
+        canonical_bibtex = (
+            "@article{core2024, title={Core Paper}, author={A}, year={2024}}\n\n"
+            "@article{reserve2024, title={Reserve Paper}, author={B}, year={2024}}"
+        )
+
+        result = await agent.generate_bibtex(
+            {
+                "work_dir": str(tmp_path),
+                "references": [
+                    {"ref_id": "core2024", "bibtex": "@article{core2024, title={Core Paper}}"},
+                    {"ref_id": "reserve2024", "bibtex": "@article{reserve2024, title={Reserve Paper}}"},
+                ],
+                "canonical_bibtex": canonical_bibtex,
+                "sections": {"introduction": "No citation extraction should be needed."},
+            }
+        )
+
+        assert (tmp_path / "references.bib").read_text(encoding="utf-8") == canonical_bibtex
+        assert {entry.key for entry in result["bib_entries"]} == {"core2024", "reserve2024"}
+
+    @pytest.mark.asyncio
+    async def test_metadata_compile_passes_canonical_bibtex_to_in_process_typesetter(
+        self,
+        tmp_path: Path,
+    ):
+        from src.agents.metadata_agent.metadata_agent import MetaDataAgent
+        from src.config.schema import ModelConfig, ToolsConfig
+
+        captured = {}
+
+        class _FakeTypesetter:
+            async def run(self, **kwargs):
+                captured.update(kwargs)
+                Path(kwargs["output_dir"]).mkdir(parents=True, exist_ok=True)
+                (Path(kwargs["output_dir"]) / "main.tex").write_text(
+                    r"\title{Demo}\begin{abstract}A\end{abstract}",
+                    encoding="utf-8",
+                )
+                (Path(kwargs["output_dir"]) / "main.pdf").write_bytes(b"%PDF-1.4\n")
+                return {
+                    "compilation_result": {
+                        "success": True,
+                        "pdf_path": str(Path(kwargs["output_dir"]) / "main.pdf"),
+                        "source_path": str(kwargs["output_dir"]),
+                        "errors": [],
+                        "warnings": [],
+                        "section_errors": {},
+                    }
+                }
+
+        agent = MetaDataAgent(
+            ModelConfig(
+                model_name="stub-model",
+                api_key="stub-key",
+                base_url="http://127.0.0.1:9",
+            ),
+            tools_config=ToolsConfig(enabled=False, available_tools=[]),
+        )
+        agent._typesetter = _FakeTypesetter()
+        canonical_bibtex = "@article{core2024, title={Core Paper}, year={2024}}"
+
+        pdf_path, latex_path, errors, _ = await agent._compile_pdf(
+            generated_sections={
+                "abstract": "Abstract content.",
+                "introduction": r"Intro cites \cite{core2024}.",
+            },
+            template_path=None,
+            references=[{"ref_id": "core2024", "bibtex": canonical_bibtex}],
+            output_dir=tmp_path,
+            paper_title="Demo",
+            canonical_bibtex=canonical_bibtex,
+        )
+
+        assert errors == []
+        assert pdf_path == str(tmp_path / "main.pdf")
+        assert latex_path == str(tmp_path)
+        assert captured["canonical_bibtex"] == canonical_bibtex
+        assert (tmp_path / "references.bib").read_text(encoding="utf-8") == canonical_bibtex
 
 
 # ---------------------------------------------------------------------------

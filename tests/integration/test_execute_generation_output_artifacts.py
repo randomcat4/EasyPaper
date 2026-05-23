@@ -14,6 +14,7 @@ import pytest
 
 from src.agents.metadata_agent.metadata_agent import MetaDataAgent
 from src.agents.metadata_agent.models import FigureSpec, PaperMetaData, PlanResult, SectionResult
+from src.agents.metadata_agent.orchestrator import ReviewOrchestrationResult
 from src.agents.planner_agent.models import PaperPlan, SectionPlan
 from src.agents.shared.reference_pool import ReferencePool
 from src.agents.shared.session_memory import ReviewRecord
@@ -103,7 +104,7 @@ def _patch_generation_flow(
     )
 
     if mock_orchestration:
-        async def _fake_orchestration(**kwargs: object):
+        async def _fake_orchestration(**kwargs: object) -> ReviewOrchestrationResult:
             if add_review_iteration:
                 memory = kwargs.get("memory")
                 if memory is not None:
@@ -118,13 +119,15 @@ def _patch_generation_flow(
                             },
                         ),
                     )
-            return (
-                kwargs["generated_sections"],
-                kwargs["sections_results"],
-                0,
-                None,
-                None,
-                [],
+            return ReviewOrchestrationResult(
+                generated_sections=kwargs["generated_sections"],
+                sections_results=kwargs["sections_results"],
+                review_iterations=0,
+                target_word_count=None,
+                final_pdf_path=None,
+                final_sections_fingerprint=None,
+                errors=[],
+                warnings=[],
             )
 
         monkeypatch.setattr(agent._orchestrator, "_run_review_orchestration", _fake_orchestration)
@@ -187,6 +190,8 @@ async def test_execute_generation_exports_core_files_and_directories(
     rel_paths = {entry["path"] for entry in manifest.get("files", [])}
     assert "main.tex" in rel_paths
     assert "metadata.json" in rel_paths
+    assert "analysis/citations/citation_grounding_audit.json" in rel_paths
+    assert "analysis/citations/citation_grounding_audit.md" in rel_paths
     assert "logs/review/review_history.json" in rel_paths
     for entry in manifest.get("files", []):
         if entry["path"] == "main.tex":
@@ -238,6 +243,8 @@ async def test_execute_generation_exports_analysis_artifact_files(
 
     research_context_path = tmp_path / "analysis" / "research_context" / "research_context.json"
     citations_path = tmp_path / "analysis" / "citations" / "citation_budget_usage.json"
+    citation_audit_path = tmp_path / "analysis" / "citations" / "citation_grounding_audit.json"
+    citation_audit_md_path = tmp_path / "analysis" / "citations" / "citation_grounding_audit.md"
     structure_path = tmp_path / "analysis" / "structure" / "structure_summary.json"
     review_path = tmp_path / "analysis" / "review" / "review_history.json"
     references_path = tmp_path / "analysis" / "references" / "ref_pool_snapshot.json"
@@ -248,6 +255,8 @@ async def test_execute_generation_exports_analysis_artifact_files(
 
     assert research_context_path.is_file()
     assert citations_path.is_file()
+    assert citation_audit_path.is_file()
+    assert citation_audit_md_path.is_file()
     assert structure_path.is_file()
     assert review_path.is_file()
     assert references_path.is_file()
@@ -262,6 +271,7 @@ async def test_execute_generation_exports_analysis_artifact_files(
     usage_payload = json.loads(usage_report_path.read_text(encoding="utf-8"))
     traces_payload = json.loads(prompt_traces_path.read_text(encoding="utf-8"))
     review_payload = json.loads(review_path.read_text(encoding="utf-8"))
+    citation_audit_payload = json.loads(citation_audit_path.read_text(encoding="utf-8"))
     logs_review_payload = json.loads(
         (tmp_path / "logs" / "review" / "review_history.json").read_text(encoding="utf-8"),
     )
@@ -271,6 +281,7 @@ async def test_execute_generation_exports_analysis_artifact_files(
     assert traces_payload.get("status") == "disabled"
     assert traces_payload.get("count") == 0
     assert traces_payload.get("items") == []
+    assert citation_audit_payload.get("status") in {"ok", "warnings", "not_run"}
     assert len(review_payload.get("iterations", [])) == 1
     assert review_payload == logs_review_payload
 
@@ -323,6 +334,9 @@ async def test_execute_generation_compile_without_template_creates_iteration_out
     tmp_path: Path,
 ) -> None:
     metadata = _minimal_metadata()
+    metadata.references = [
+        "@article{core2024, title={Core Paper}, author={A}, year={2024}}"
+    ]
     agent = _build_agent()
     plan = PaperPlan(
         title=metadata.title,
@@ -345,11 +359,13 @@ async def test_execute_generation_compile_without_template_creates_iteration_out
 
     async def _fake_compile_pdf(**kwargs: object):
         output_dir = Path(str(kwargs["output_dir"]))
+        canonical_bibtex = str(kwargs.get("canonical_bibtex") or "")
         sections_dir = output_dir / "sections"
         sections_dir.mkdir(parents=True, exist_ok=True)
         (sections_dir / "introduction.tex").write_text("Introduction content.", encoding="utf-8")
         (output_dir / "main.tex").write_text("\\input{sections/introduction}", encoding="utf-8")
-        (output_dir / "references.bib").write_text("", encoding="utf-8")
+        (output_dir / "references.bib").write_text(canonical_bibtex, encoding="utf-8")
+        (output_dir / "main.pdf").write_bytes(b"%PDF-1.4\n")
         return str(output_dir / "main.pdf"), str(output_dir), [], {}
 
     monkeypatch.setattr(agent, "_compile_pdf", AsyncMock(side_effect=_fake_compile_pdf))
@@ -367,7 +383,11 @@ async def test_execute_generation_compile_without_template_creates_iteration_out
     assert (tmp_path / "iteration_01" / "main.tex").is_file()
     assert (tmp_path / "iteration_01" / "references.bib").is_file()
     assert (tmp_path / "iteration_01" / "sections" / "introduction.tex").is_file()
-    assert not (tmp_path / "iteration_01_final").exists()
+    assert (tmp_path / "iteration_01_final" / "main.pdf").is_file()
+    assert (tmp_path / "iteration_01_final" / "references.bib").read_text(
+        encoding="utf-8"
+    ) == (tmp_path / "references.bib").read_text(encoding="utf-8")
+    assert "core2024" in (tmp_path / "references.bib").read_text(encoding="utf-8")
 
 
 @pytest.mark.integration
@@ -419,6 +439,61 @@ async def test_execute_generation_prompt_traces_enabled_exports_items(
     assert payload.get("status") == "enabled"
     assert payload.get("count", 0) >= 1
     assert isinstance(payload.get("items"), list)
+
+
+@pytest.mark.integration
+async def test_execute_generation_exports_citation_audit_warning_without_failing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    metadata = _minimal_metadata()
+    agent = _build_agent()
+    plan = PaperPlan(
+        title=metadata.title,
+        sections=[
+            SectionPlan(section_type="abstract", section_title="Abstract"),
+            SectionPlan(section_type="introduction", section_title="Introduction"),
+            SectionPlan(section_type="method", section_title="Method"),
+            SectionPlan(section_type="conclusion", section_title="Conclusion"),
+        ],
+    )
+    ref_pool = ReferencePool(metadata.references)
+    plan_result = PlanResult(
+        paper_plan=plan.model_dump(),
+        ref_pool_snapshot=ref_pool.to_dict(),
+        metadata_input=metadata.model_dump(),
+        paper_dir=str(tmp_path),
+        plan_review={
+            "final_status": "needs_revision",
+            "issues": [
+                {
+                    "severity": "major",
+                    "category": "related_work",
+                    "title": "Missing foundation references",
+                    "description": "Citation support is thin.",
+                }
+            ],
+        },
+        plan_review_iterations=[],
+    )
+    _patch_generation_flow(agent, monkeypatch)
+
+    result = await agent.execute_generation(
+        plan_result=plan_result,
+        enable_review=False,
+        compile_pdf=False,
+        save_output=True,
+        output_dir=str(tmp_path),
+    )
+
+    assert result.status == "ok"
+    assert result.citation_audit_path
+    assert result.citation_audit is not None
+    assert result.citation_audit["unresolved_findings"]
+    assert result.warnings
+    audit_path = tmp_path / "analysis" / "citations" / "citation_grounding_audit.json"
+    payload = json.loads(audit_path.read_text(encoding="utf-8"))
+    assert payload["unresolved_findings"][0]["source"] == "plan_review"
 
 
 @pytest.mark.integration

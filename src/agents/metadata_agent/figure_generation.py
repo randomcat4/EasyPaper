@@ -380,10 +380,10 @@ async def preprocess_generated_figures(
                 output_dir=output_dir,
                 results_dir=results_dir,
             )
-        if generator_fn is None:
-            generator_fn = _load_academic_dreamer_generate()
-
-        with _temporary_env(OPENROUTER_API_KEY=openrouter_api_key):
+        env_updates = {"OPENROUTER_API_KEY": openrouter_api_key} if openrouter_api_key else {}
+        with _temporary_env(**env_updates):
+            if generator_fn is None:
+                generator_fn = _load_academic_dreamer_generate()
             result = await _maybe_await(
                 generator_fn(
                     idea=request["idea"],

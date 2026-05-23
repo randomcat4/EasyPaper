@@ -190,6 +190,46 @@ class TestGenerateStream:
         assert collected[0]["type"] == EventType.PHASE_START
         assert collected[-1]["type"] == EventType.COMPLETED
 
+    async def test_stream_forwards_metadata_options_and_preserves_event_order(self):
+        from easypaper import EasyPaper
+        from src.agents.metadata_agent.progress import EventType
+
+        config = _minimal_config()
+        metadata = _mock_metadata()
+        result = _mock_result()
+        emitted_events = [
+            {"type": EventType.PHASE_START, "phase": "planning", "message": "start"},
+            {"type": EventType.LOG, "phase": "planning", "message": "working"},
+            {"type": EventType.COMPLETED, "phase": "finalize", "message": "done"},
+        ]
+
+        async def fake_generate_paper(*, progress_callback=None, **kwargs):
+            assert kwargs["metadata"] is metadata
+            assert kwargs["compile_pdf"] is False
+            assert kwargs["output_dir"] == "/tmp/easypaper-test"
+            assert progress_callback is not None
+            for evt in emitted_events:
+                await progress_callback(dict(evt))
+            return result
+
+        mock_agent = MagicMock()
+        mock_agent.generate_paper = AsyncMock(side_effect=fake_generate_paper)
+
+        with patch("easypaper.client.initialize_agents", return_value={"metadata": mock_agent}):
+            ep = EasyPaper(config=config)
+
+        collected = [
+            event
+            async for event in ep.generate_stream(
+                metadata,
+                compile_pdf=False,
+                output_dir="/tmp/easypaper-test",
+            )
+        ]
+
+        assert collected == emitted_events
+        mock_agent.generate_paper.assert_awaited_once()
+
     async def test_stream_returns_result_from_last_event(self):
         from easypaper import EasyPaper
 

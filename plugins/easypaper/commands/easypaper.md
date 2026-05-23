@@ -1,91 +1,97 @@
 Run the EasyPaper end-to-end paper generation workflow with guided setup and metadata collection.
 
-## Execution contract
+## Execution Contract
 
-### Phase 1: Environment Setup (First-time only)
+### Phase 1: Environment setup
 
-1. **Check if environment is set up**:
-   - Check if `.easypaper-env` directory exists
-   - Check if `easypaper` package is importable: `python -c "import easypaper"`
-   - Check if `pdflatex` command is available
+1. Check whether EasyPaper is usable:
+   - `.easypaper-env` exists, or `python -c "import easypaper"` succeeds
+   - `pdflatex` is available when the user wants PDF output
+2. If not ready, use the `easypaper-setup-environment` skill to create an isolated environment, install EasyPaper, and guide LaTeX setup.
 
-2. **If environment is not ready**:
-   - Use the `setup-environment` skill to automatically:
-     - Create isolated virtual environment (prefer `uv`, fallback to `venv`)
-     - Install easypaper package
-     - Check and guide LaTeX installation
-     - Verify all components are working
+### Phase 2: Choose metadata source
 
-### Phase 2: Paper Generation
+Ask which source applies:
 
-3. **Determine metadata source** — ask user which applies:
-   - **(A) Complete metadata file / JSON** → proceed to step 4.
-   - **(B) Research materials folder, one-shot SDK pipeline** (code, data, images, notes, PDFs) → use `generate_metadata_from_folder` first:
-     ```python
-     metadata = await ep.generate_metadata_from_folder(
-         str(Path("path/to/materials").resolve()),
-         max_figures=12, max_tables=12,
-         vision_enrich_figures=True,
-     )
-     result = await ep.generate(metadata, compile_pdf=True)
-     ```
-     Key options: `max_figures`, `max_tables`, `vision_enrich_figures` (default True),
-     `vision_model`, `max_vision_figures`.
-     See `skills/paper-from-metadata/SKILL.md` § "Alternative: Generate Metadata from a Materials Folder" for full parameter table and cost-control guidance.
-   - **(B-interactive) Research materials folder, Claude-driven interactive build** → recommend `/easypaper-metadata-build` (or invoke the `interactive-metadata-build` skill directly). Claude walks the folder with its own Read/Glob/Grep tools, asks the user to confirm each field, and saves a `PaperMetaData` JSON that this command can then consume in path (A). Use this when the folder is non-typical, when the user wants to be in the loop, or when other skills (`paperhub-*`, `pdf`, `exa-search`, `sequential-thinking`) should help interpret the materials.
-   - **(C) No metadata yet** → collect interactively (step 4).
+- **Complete metadata file / JSON**: use the `easypaper-paper-from-metadata` skill.
+- **Research materials folder, SDK one-shot**: call `EasyPaper.generate_metadata_from_folder(...)`, then generate from the returned metadata.
+- **Research materials folder, Claude-guided interactive build**: recommend `/easypaper-metadata-build` or invoke `easypaper-interactive-metadata-build`.
+- **No metadata yet**: collect the required fields interactively, then generate.
 
-4. **Use the `paper-from-metadata` skill** which handles:
-   - **Check for existing metadata**: Ask user if they have complete metadata file/JSON
-   - **Collect metadata if needed**: If missing or incomplete, interactively collect all required fields:
-     - Required: `title`, `idea_hypothesis`, `method`, `data`, `experiments`, `references`
-     - Optional: `style_guide`, `target_pages`, `template_path` (absolute path), `compile_pdf`, `enable_review`, `max_review_iterations`
-     - Advanced: `figures` (with absolute file_path), `tables`, `code_repository` (with absolute path if local_dir), `output_dir` (absolute path)
-   - **Path handling**: Ensure all paths are absolute - convert relative paths to absolute using `pathlib.Path.resolve()`
-   - **Review and confirm**: Display summary, allow edits, save to file, get confirmation
-   - **Generate paper**: Use EasyPaper Python SDK directly. Prefer parsing metadata files as `PaperGenerationRequest`, then convert with `to_metadata()` + `to_generate_options()`.
-     ```python
-     from easypaper import EasyPaper, PaperGenerationRequest
-     from pathlib import Path
-     
-     # Config path should be absolute
-     config_path = Path("configs/openrouter.yaml").resolve()
-     ep = EasyPaper(config_path=str(config_path))
-     # If user has metadata.json (e.g. examples/meta.json)
-     request = PaperGenerationRequest.model_validate_json_file("metadata.json")
-     metadata = request.to_metadata()
-     options = request.to_generate_options()
-     result = await ep.generate(metadata, **options)
-     ```
-   - **Report results**: Show status, output files, absolute paths, summary.
-   - **Final PDF selection rule**:
-     1. Use `result.pdf_path` first.
-     2. If missing, search `result.output_path` in order:
-        - `iteration_*_final/**/*.pdf`
-        - latest `iteration_*` directory PDF
-        - root `paper.pdf`
-     3. If still missing, report final PDF unavailable and include compile error summary.
+Required prose fields:
+- `title`
+- `idea_hypothesis`
+- `method`
+- `data`
+- `experiments`
+- `references`
 
-## Path Requirements
+Common optional fields:
+- `style_guide`, `target_pages`, `template_path`, `compile_pdf`
+- `enable_review`, `enable_vlm_review`, `max_review_iterations`
+- `materials_root`, `figures`, `tables`, `code_repository`, `output_dir`
 
-**IMPORTANT**: All paths in metadata must be absolute paths:
-- `template_path`: Absolute path to LaTeX template file/directory
-- `figures[].file_path`: Absolute paths to figure image files
-- `code_repository.path`: Absolute path (if type is `local_dir`)
-- `output_dir`: Absolute path to output directory
-- `config_path`: Absolute path to EasyPaper config file
+## SDK Generation Pattern
 
-The skill will automatically convert relative paths to absolute paths, but users should be encouraged to provide absolute paths.
+Prefer loading JSON metadata as `PaperGenerationRequest`, then convert to SDK inputs:
+
+```python
+import json
+from pathlib import Path
+from easypaper import EasyPaper, PaperGenerationRequest
+
+config_path = Path("configs/openrouter.yaml").resolve()
+request = PaperGenerationRequest.model_validate(
+    json.loads(Path("metadata.json").read_text(encoding="utf-8"))
+)
+
+metadata = request.to_metadata()
+options = {
+    "output_dir": request.output_dir,
+    "save_output": request.save_output,
+    "compile_pdf": request.compile_pdf,
+    "figures_source_dir": request.figures_source_dir,
+    "target_pages": request.target_pages,
+    "enable_review": request.enable_review,
+    "max_review_iterations": request.max_review_iterations,
+    "enable_planning": request.enable_planning,
+    "enable_exemplar": request.enable_exemplar,
+    "enable_vlm_review": request.enable_vlm_review,
+    "enable_user_feedback": request.enable_user_feedback,
+    "artifacts_prefix": request.artifacts_prefix or "",
+}
+
+result = await EasyPaper(config_path=str(config_path)).generate(metadata, **options)
+```
+
+## Path Handling
+
+- Metadata files should use relative paths where practical.
+- Figure and table `file_path` values resolve from `materials_root` when set; otherwise they resolve from the current working directory.
+- When loading metadata from a file, set `materials_root` to that metadata file's parent directory if it is missing.
+- Normalize `template_path` and local `code_repository.path` relative to the metadata file parent before calling the SDK, because those fields are not resolved through `materials_root`.
+- `output_dir` is an optional runtime output location and can be omitted or overridden at generation time.
+- Keep `config_path` as a resolved local path.
+
+## Review Flags
+
+- `enable_review`: text review/revision loop, default `true`.
+- `enable_vlm_review`: VLM/PDF visual review and page-overflow checks, default `false`.
+
+## Final PDF Selection Rule
+
+1. Use `result.pdf_path` first.
+2. If missing, search `result.output_path` in order:
+   - `iteration_*_final/**/*.pdf`
+   - latest `iteration_*` directory PDF
+   - root `paper.pdf`
+3. If still missing, report final PDF unavailable and include compile error summary.
 
 ## User Experience Guidelines
 
-- **First-time users**: Automatically trigger environment setup without asking
-- **Clear progress**: Show what step you're on (e.g., "Step 1/2: Setting up environment...")
-- **Error handling**: If any step fails, explain clearly and provide next steps
-- **Flexibility**: Allow users to provide complete metadata or collect interactively
-- **Path conversion**: Automatically convert relative paths to absolute and inform user
-- **Reference**: When users ask about structure, reference `examples/meta.json` as the template (note: paths should be absolute)
-- **Direct import**: Use EasyPaper as Python SDK - no API server needed for generation.
-- **Typesetter path**: PDF compilation prefers in-process Typesetter (self-contained SDK) and falls back to HTTP Typesetter endpoint when peer is unavailable.
+- First-time users: trigger environment setup automatically.
+- Use `examples/meta.json` as the schema/template reference.
+- Use `examples/template/meta.json` as the self-contained runnable metadata example.
+- Use the Python SDK directly; no API server is needed for normal generation.
 
 $ARGUMENTS

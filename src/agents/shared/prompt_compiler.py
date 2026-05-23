@@ -12,6 +12,7 @@ import os
 import re
 
 from ...prompts import PromptLoader as _PromptLoader
+from ..planner_agent.plan_review_rules import is_contribution_summary_paragraph_for_section
 from .table_converter import normalize_caption
 
 if TYPE_CHECKING:
@@ -476,6 +477,58 @@ def _format_figure_reference_briefs(paragraph_plan: Any) -> str:
     return "\n".join(lines)
 
 
+def _format_paragraph_presentation_guidance(
+    paragraph_plan: Any,
+    section_type: str = "",
+) -> str:
+    """Render paragraph-internal presentation guidance for decomposed writing."""
+    presentation = getattr(paragraph_plan, "presentation", None)
+    mode = getattr(presentation, "mode", "prose") if presentation is not None else "prose"
+    if mode != "prose_with_list":
+        return ""
+
+    list_items = list(getattr(presentation, "list_items", []) or [])
+    if not list_items:
+        return ""
+
+    is_contribution_summary = is_contribution_summary_paragraph_for_section(
+        section_type,
+        paragraph_plan,
+    )
+
+    lines = [
+        "\n### Paragraph Presentation",
+        "- This paragraph should remain a prose paragraph with an internal LaTeX itemized list.",
+        "- Write a prose lead-in before the list; do not make the entire paragraph only a list.",
+        "- Render the planned list items with \\begin{itemize}, \\item, and \\end{itemize}.",
+        "- Put the itemize environment on its own lines, with one \\item per planned point.",
+    ]
+    if is_contribution_summary:
+        lines.append(
+            "- For this contribution-summary paragraph, the itemize block should be "
+            "the terminal rhetorical unit; do not add prose after \\end{itemize}."
+        )
+        lines.append(
+            "- Put any roadmap or closing prose before the contribution lead-in/list "
+            "or move it to a separate paragraph."
+        )
+    else:
+        lines.append("- After the list, add a closing or roadmap sentence only if it improves flow.")
+    list_label = getattr(presentation, "list_label", "") or ""
+    if list_label:
+        lines.append(f"- Suggested lead-in/list label: {list_label}")
+    lines.append("- Planned list items:")
+    for item in list_items:
+        lines.append(f"  - {item}")
+    closing = getattr(presentation, "closing_guidance", "") or ""
+    if closing:
+        if is_contribution_summary:
+            lines.append(f"- Closing/roadmap guidance to place before the terminal list: {closing}")
+        else:
+            lines.append(f"- Closing guidance: {closing}")
+    return "\n".join(lines)
+
+
 def _format_structure_quality_contract(section_type: str, section_plan: Any) -> str:
     """
     Build a soft structure contract for writer quality control.
@@ -602,7 +655,7 @@ def _format_figure_placement_guidance(section_plan: Any, figures: List[Any]) -> 
         wide = fp.is_wide
 
         env_name = "figure*" if wide else "figure"
-        width = "\\\\textwidth" if wide else "0.9\\\\linewidth"
+        width = "0.92\\\\textwidth" if wide else "0.82\\\\linewidth"
 
         parts.append(f"- **{fig_id}**: {caption}")
         if desc:
@@ -616,7 +669,7 @@ def _format_figure_placement_guidance(section_plan: Any, figures: List[Any]) -> 
         parts.append(f"  Position: {fp.position_hint} in the section")
         parts.append(f"  **Required LaTeX:**")
         parts.append(f"  ```latex")
-        parts.append(f"  \\\\begin{{{env_name}}}[htbp]")
+        parts.append(f"  \\\\begin{{{env_name}}}[tbp]")
         parts.append(f"  \\\\centering")
         parts.append(f"  \\\\includegraphics[width={width}]{{{fig_id}}}")
         parts.append(f"  \\\\caption{{{caption}}}\\\\label{{{fig_id}}}")
@@ -962,7 +1015,6 @@ The Introduction is the LEADER section that:
                 )
             citation_budget = getattr(section_plan, "citation_budget", {}) if section_plan else {}
             budget_selected_refs = getattr(section_plan, "budget_selected_refs", []) if section_plan else []
-            budget_reserve_refs = getattr(section_plan, "budget_reserve_refs", []) if section_plan else []
             if citation_budget and citation_budget.get("enabled"):
                 prompt += (
                     "\n\n## Citation Budget Guidance\n"
@@ -973,12 +1025,6 @@ The Introduction is the LEADER section that:
                     prompt += (
                         "- Budget-selected keys (use these first):\n"
                         + ", ".join(budget_selected_refs[:10])
-                        + "\n"
-                    )
-                if budget_reserve_refs:
-                    prompt += (
-                        "- Reserve keys (only if needed for strong claim support):\n"
-                        + ", ".join(budget_reserve_refs[:8])
                         + "\n"
                     )
 
@@ -1184,7 +1230,6 @@ def compile_body_section_prompt(
                 )
             citation_budget = getattr(section_plan, "citation_budget", {}) if section_plan else {}
             budget_selected_refs = getattr(section_plan, "budget_selected_refs", []) if section_plan else []
-            budget_reserve_refs = getattr(section_plan, "budget_reserve_refs", []) if section_plan else []
             if citation_budget and citation_budget.get("enabled"):
                 prompt += (
                     "\n\n## Citation Budget Guidance\n"
@@ -1195,12 +1240,6 @@ def compile_body_section_prompt(
                     prompt += (
                         "- Budget-selected keys (use these first):\n"
                         + ", ".join(budget_selected_refs[:12])
-                        + "\n"
-                    )
-                if budget_reserve_refs:
-                    prompt += (
-                        "- Reserve keys (only if needed for strong claim support):\n"
-                        + ", ".join(budget_reserve_refs[:10])
                         + "\n"
                     )
 
@@ -1562,6 +1601,12 @@ def compile_paragraph_prompt(
     if supporting_points:
         sp_text = "; ".join(supporting_points)
         prompt_parts.append(f"**Supporting points**: {sp_text}")
+    presentation_guidance = _format_paragraph_presentation_guidance(
+        paragraph_plan,
+        section_type=section_type,
+    )
+    if presentation_guidance:
+        prompt_parts.append(presentation_guidance)
     prompt_parts.append(f"**Target length**: ~{approx_sentences} sentences")
 
     if sentence_plans:
@@ -1688,6 +1733,12 @@ def compile_core_prompt(
     if supporting_points:
         sp_text = "; ".join(supporting_points)
         parts.append(f"**Supporting points**: {sp_text}")
+    presentation_guidance = _format_paragraph_presentation_guidance(
+        paragraph_plan,
+        section_type=section_type,
+    )
+    if presentation_guidance:
+        parts.append(presentation_guidance)
     parts.append(f"**Target length**: ~{approx_sentences} sentences")
 
     if sentence_plans:

@@ -74,11 +74,6 @@ class PointRelation(str, Enum):
     EXTENDS = "extends"           # Extends the argument
 
 
-# Backward compatibility alias
-ClaimType = PointType
-ClaimRelation = PointRelation
-
-
 # =============================================================================
 # Core Material Model (replaces NodeContent)
 # =============================================================================
@@ -107,13 +102,13 @@ class Material(BaseModel):
     material_type: str  # hypothesis, method, result, finding, literature, concept, etc.
     title: str = ""
     content: str = ""  # Main text content
-    
+
     # Explicit resource linking (user can control what to cite when using this material)
     linked_refs: List[str] = Field(default_factory=list)        # Reference IDs to cite
     linked_figures: List[str] = Field(default_factory=list)     # Figure IDs to reference
     linked_tables: List[str] = Field(default_factory=list)      # Table IDs to reference
     linked_equations: List[str] = Field(default_factory=list)   # Equation IDs to reference
-    
+
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
 
@@ -144,28 +139,25 @@ class Point(BaseModel):
     id: str
     statement: str  # The point statement
     point_type: str = "main"  # main, sub, background
-    
+
     # Supporting evidence
     supporting_materials: List[Material] = Field(default_factory=list)
-    
+
     # Counter-evidence or challenges (for balanced discussion)
     counter_materials: List[Material] = Field(default_factory=list)
-    
+
     # Sub-points (recursive tree structure)
     sub_points: List["Point"] = Field(default_factory=list)
-    
+
     # Explicit resource linking at point level
     linked_refs: List[str] = Field(default_factory=list)  # Reference IDs to cite for this point
-    
+
     # Relation to parent point (if this is a sub-point)
     relation_to_parent: Optional[str] = None  # elaborates, exemplifies, contrasts, supports, extends
 
 
 # Enable forward reference for recursive Point
 Point.model_rebuild()
-
-# Backward compatibility alias
-Claim = Point
 
 
 # =============================================================================
@@ -190,18 +182,12 @@ class ArgumentStructure(BaseModel):
     """
     # Core thesis statement for this section (optional)
     thesis: Optional[str] = None
-    
+
     # Main points with their supporting materials
     main_points: List[Point] = Field(default_factory=list)
-    
+
     # Background context materials (not tied to specific points)
     background_context: List[Material] = Field(default_factory=list)
-    
-    # Backward compatibility property
-    @property
-    def main_claims(self) -> List[Point]:
-        """Deprecated: use main_points instead"""
-        return self.main_points
 
 
 # =============================================================================
@@ -348,18 +334,18 @@ class SectionWritePayload(BaseModel):
     # Request metadata
     request_id: Optional[str] = Field(default_factory=lambda: str(uuid.uuid4()))
     user_id: Optional[str] = None
-    
+
     # Section information
     section_type: str  # abstract, introduction, method, etc.
     section_title: str = ""  # Custom title (optional)
     user_prompt: str = ""  # User's specific writing instructions (supports {{}} template syntax)
-    
+
     # Argument structure (replaces context with explicit/implicit nodes)
     argument: ArgumentStructure = Field(default_factory=ArgumentStructure)
-    
+
     # External resources
     resources: SectionResources = Field(default_factory=SectionResources)
-    
+
     # Writing constraints
     constraints: SectionConstraints = Field(default_factory=SectionConstraints)
 
@@ -449,29 +435,23 @@ class SectionRequirement(BaseModel):
     """
     # Minimum number of main points
     min_points: int = 1
-    
+
     # Required material types (at least one of each)
     required_material_types: List[str] = Field(default_factory=list)
-    
+
     # Recommended material types (warnings if missing)
     recommended_material_types: List[str] = Field(default_factory=list)
-    
+
     # Whether references are required
     references_required: bool = False
     min_references: int = 0
-    
+
     # Whether figures/tables are required
     figures_required: bool = False
     tables_required: bool = False
-    
+
     # Description of what this section needs
     description: str = ""
-    
-    # Backward compatibility property
-    @property
-    def min_claims(self) -> int:
-        """Deprecated: use min_points instead"""
-        return self.min_points
 
 
 # Detailed requirements for each section type
@@ -589,13 +569,13 @@ def _collect_all_materials(argument: ArgumentStructure) -> List[Material]:
     """
     materials = []
     materials.extend(argument.background_context)
-    
+
     def collect_from_points(points: List[Point]):
         for point in points:
             materials.extend(point.supporting_materials)
             materials.extend(point.counter_materials)
             collect_from_points(point.sub_points)
-    
+
     collect_from_points(argument.main_points)
     return materials
 
@@ -605,20 +585,15 @@ def _count_points(argument: ArgumentStructure) -> int:
     Count total number of points (including sub-points)
     """
     count = 0
-    
+
     def count_recursive(points: List[Point]):
         nonlocal count
         for point in points:
             count += 1
             count_recursive(point.sub_points)
-    
+
     count_recursive(argument.main_points)
     return count
-
-
-# Backward compatibility alias
-_count_claims = _count_points
-
 
 def validate_section_payload(payload: SectionWritePayload) -> ValidationResult:
     """
@@ -639,10 +614,10 @@ def validate_section_payload(payload: SectionWritePayload) -> ValidationResult:
     section_type = payload.section_type
     argument = payload.argument
     resources = payload.resources
-    
+
     # Get requirements for this section type
     requirements = SECTION_REQUIREMENTS.get(section_type, SECTION_REQUIREMENTS["custom"])
-    
+
     # Check minimum points
     point_count = _count_points(argument)
     if point_count < requirements.min_points:
@@ -650,31 +625,31 @@ def validate_section_payload(payload: SectionWritePayload) -> ValidationResult:
             f"Insufficient points: {section_type} section requires at least {requirements.min_points} points, got {point_count}"
         )
         result.missing_required.append("points")
-    
+
     # Build resource ID sets for link validation
     ref_ids = {r.ref_id for r in resources.references}
     fig_ids = {f.figure_id for f in resources.figures}
     table_ids = {t.table_id for t in resources.tables}
     eq_ids = {e.equation_id for e in resources.equations}
-    
+
     # Check that main points have supporting materials
     for point in argument.main_points:
         if not point.supporting_materials and not point.sub_points:
             result.warnings.append(
                 f"Unsupported point: '{point.id}' has no supporting materials or sub-points"
             )
-        
+
         # Validate linked_refs exist in resources
         for ref_id in point.linked_refs:
             if ref_id not in ref_ids:
                 result.warnings.append(
                     f"Invalid link: Point '{point.id}' references unknown ref_id '{ref_id}'"
                 )
-    
+
     # Collect all material types present and validate material links
     all_materials = _collect_all_materials(argument)
     present_material_types = set(m.material_type for m in all_materials)
-    
+
     # Validate material links
     for material in all_materials:
         for ref_id in material.linked_refs:
@@ -697,7 +672,7 @@ def validate_section_payload(payload: SectionWritePayload) -> ValidationResult:
                 result.warnings.append(
                     f"Invalid link: Material '{material.id}' references unknown equation_id '{eq_id}'"
                 )
-    
+
     # Check required material types
     for required_type in requirements.required_material_types:
         if required_type not in present_material_types:
@@ -705,7 +680,7 @@ def validate_section_payload(payload: SectionWritePayload) -> ValidationResult:
             result.errors.append(
                 f"Missing required material: '{required_type}' is required for {section_type} section"
             )
-    
+
     # Check recommended material types (warnings only)
     for recommended_type in requirements.recommended_material_types:
         if recommended_type not in present_material_types:
@@ -713,7 +688,7 @@ def validate_section_payload(payload: SectionWritePayload) -> ValidationResult:
             result.warnings.append(
                 f"Recommended material missing: '{recommended_type}' is recommended for {section_type} section"
             )
-    
+
     # Check references requirement
     if requirements.references_required:
         ref_count = len(resources.references)
@@ -726,20 +701,20 @@ def validate_section_payload(payload: SectionWritePayload) -> ValidationResult:
             result.warnings.append(
                 f"Few references: {section_type} section typically needs at least {requirements.min_references} references, got {ref_count}"
             )
-    
+
     # Check figures requirement
     if requirements.figures_required and len(resources.figures) == 0:
         result.errors.append(f"Figures required: {section_type} section requires at least one figure")
         result.missing_required.append("figures")
-    
+
     # Check tables requirement
     if requirements.tables_required and len(resources.tables) == 0:
         result.errors.append(f"Tables required: {section_type} section requires at least one table")
         result.missing_required.append("tables")
-    
+
     # Set overall validity
     result.is_valid = len(result.errors) == 0
-    
+
     return result
 
 
@@ -753,22 +728,6 @@ def get_section_requirements(section_type: str) -> SectionRequirement:
         - `SectionRequirement`: Requirements for this section type
     """
     return SECTION_REQUIREMENTS.get(section_type, SECTION_REQUIREMENTS["custom"])
-
-
-# =============================================================================
-# Backward Compatibility (deprecated, will be removed)
-# =============================================================================
-
-# Old model alias for gradual migration
-NodeContent = Material  # Deprecated: use Material instead
-SectionContext = ArgumentStructure  # Deprecated: use ArgumentStructure instead
-
-# Old requirements format
-ResourceRequirement = SectionRequirement  # Deprecated: use SectionRequirement
-SECTION_REQUIRED_RESOURCES: Dict[str, List[str]] = {
-    section_type: req.required_material_types + req.recommended_material_types
-    for section_type, req in SECTION_REQUIREMENTS.items()
-}
 
 
 # =============================================================================
@@ -817,7 +776,7 @@ class PaperChainConfig(BaseModel):
             - Use ONLY to override specific fields from parsed template
             - NOT for specifying full configuration manually
             - Example: {"citation_style": "citep"} to override citation style
-            - Available override fields: citation_style, column_format, bib_style, 
+            - Available override fields: citation_style, column_format, bib_style,
               paper_title, paper_authors
         - `base_path` (str, optional): Base path for resolving relative paths
         - `figures_source_dir` (str, optional): Local directory containing figure files
@@ -884,7 +843,7 @@ class SimpleSectionInput(BaseModel):
         - Lightweight alternative to SectionWritePayload
         - Focuses on "what to express" rather than "how to structure"
         - Used by MetaData Agent and can be used by Commander Agent
-        
+
     - **Args**:
         - `section_type` (str): Type of section (introduction, method, etc.)
         - `section_title` (str): Optional custom title
@@ -916,7 +875,7 @@ class SynthesisSectionInput(BaseModel):
         - Used for sections that synthesize content from other sections
         - Does not require independent MetaData input
         - Takes already-generated section content as input
-        
+
     - **Args**:
         - `section_type` (str): "abstract" or "conclusion"
         - `paper_title` (str): Title of the paper

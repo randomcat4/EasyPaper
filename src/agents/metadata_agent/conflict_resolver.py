@@ -360,8 +360,22 @@ class ConflictResolver:
         overflow_pages = vlm_result.get("overflow_pages", 0)
         needs_trim = vlm_result.get("needs_trim", False)
         needs_expand = vlm_result.get("needs_expand", False)
+        needs_layout_repair = bool(vlm_result.get("needs_layout_repair", False))
+        blocking_layout_issues = vlm_result.get("blocking_layout_issues", []) or []
         
-        if overflow_pages > 0 or needs_trim:
+        if needs_layout_repair:
+            feedbacks.append(FeedbackResult(
+                checker_name="vlm_review",
+                passed=False,
+                severity=Severity.ERROR,
+                message=vlm_result.get("summary", "Blocking layout issue detected"),
+                details={
+                    "needs_layout_repair": True,
+                    "blocking_layout_issues": blocking_layout_issues,
+                    "source": "vlm_review",
+                },
+            ))
+        elif overflow_pages > 0 or needs_trim:
             feedbacks.append(FeedbackResult(
                 checker_name="vlm_review",
                 passed=False,
@@ -396,7 +410,8 @@ class ConflictResolver:
         print(
             "[VLMReview] Summary: "
             f"{vlm_result.get('summary', 'No summary')} | "
-            f"overflow_pages={overflow_pages} needs_trim={needs_trim} needs_expand={needs_expand}"
+            f"overflow_pages={overflow_pages} needs_trim={needs_trim} "
+            f"needs_expand={needs_expand} needs_layout_repair={needs_layout_repair}"
         )
         
         # Build structural context string for enriched revision prompts
@@ -406,7 +421,7 @@ class ConflictResolver:
                 f"This paper exceeds the page limit by {overflow_pages:.1f} pages. "
                 "The following structural adjustments have been applied:"
             ]
-            moved_count = sum(1 for a in structural_actions if a.action_type in ("move_figure", "move_table"))
+            moved_count = sum(1 for a in structural_actions if a.action_type == "move_table")
             resized_count = sum(1 for a in structural_actions if a.action_type == "resize_figure")
             downgraded_count = sum(1 for a in structural_actions if a.action_type == "downgrade_wide")
             appendix_created = any(a.action_type == "create_appendix" for a in structural_actions)
@@ -414,8 +429,15 @@ class ConflictResolver:
             if appendix_created:
                 ctx_parts.append("- An Appendix section has been created.")
             if moved_count > 0:
-                moved_ids = [a.target_id for a in structural_actions if a.action_type in ("move_figure", "move_table")]
-                ctx_parts.append(f"- {moved_count} figure(s)/table(s) moved to Appendix: {', '.join(moved_ids)}.")
+                moved_ids = [a.target_id for a in structural_actions if a.action_type == "move_table"]
+                ctx_parts.append(f"- {moved_count} table(s) moved to Appendix: {', '.join(moved_ids)}.")
+            blocked_figure_moves = [a.target_id for a in structural_actions if a.action_type == "move_figure"]
+            if blocked_figure_moves:
+                ctx_parts.append(
+                    "- Figure moves to Appendix were blocked to preserve semantic section ownership: "
+                    + ", ".join(blocked_figure_moves)
+                    + "."
+                )
             if downgraded_count > 0:
                 ctx_parts.append(f"- {downgraded_count} wide figure(s) converted to single-column.")
             if resized_count > 0:
@@ -755,6 +777,11 @@ class ConflictResolver:
         - **Returns**:
             - `merged` (List[SectionFeedback]): Merged section feedback list
         """
+        if not base_feedbacks or not isinstance(base_feedbacks, list):
+            base_feedbacks = []
+        if not vlm_feedbacks or not isinstance(vlm_feedbacks, list):
+            vlm_feedbacks = []
+
         merged: Dict[str, SectionFeedback] = {fb.section_type: fb for fb in base_feedbacks}
         
         for fb in vlm_feedbacks:
@@ -814,7 +841,10 @@ class ConflictResolver:
         """
         if not revised_sections:
             return
-        
+
+        if not section_feedbacks or not isinstance(section_feedbacks, list):
+            section_feedbacks = []
+
         for sf in section_feedbacks:
             if sf.section_type in revised_sections:
                 sf.action = "ok"

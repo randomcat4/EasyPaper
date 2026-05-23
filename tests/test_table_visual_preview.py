@@ -2,7 +2,9 @@
 Tests for table visual preview pipeline and metadata fallback.
 """
 import json
+import logging
 import shutil
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -53,7 +55,7 @@ def _load_meta_tables() -> list:
         / "experiments"
         / "ai_track"
         / "metadatas"
-        / "3f5b31c4f7350dc88002c121aecbdc82f86eb5bb"
+        / "3f5b31c4f7350dc88002c121aecbdc82f86eb5bb_v2"
         / "meta.json"
     )
     # In worktree mode, this metadata may only exist in the main workspace root.
@@ -62,7 +64,7 @@ def _load_meta_tables() -> list:
         / "experiments"
         / "ai_track"
         / "metadatas"
-        / "3f5b31c4f7350dc88002c121aecbdc82f86eb5bb"
+        / "3f5b31c4f7350dc88002c121aecbdc82f86eb5bb_v2"
         / "meta.json"
     )
     meta_path = primary_path if primary_path.exists() else fallback_path
@@ -86,6 +88,49 @@ def test_read_table_content_falls_back_to_inline_when_file_missing(tmp_path):
 
     content = _read_table_content(table, base_path=str(tmp_path))
     assert content == sample["content"]
+
+
+@pytest.mark.asyncio
+async def test_planner_table_vlm_uses_preview_pdf_for_real_metadata_tables():
+    """
+    Planner table VLM analysis should render metadata text tables to PDFs first.
+    """
+    if not shutil.which("pdflatex"):
+        pytest.skip("pdflatex not on PATH")
+
+    from src.agents.planner_agent.models import TableInfo
+    from src.agents.planner_agent.planner_build import analyze_tables
+
+    class FakeVLMService:
+        def __init__(self) -> None:
+            self.paths: list[str] = []
+
+        async def analyze_table_image(self, image_path: str):
+            path = Path(image_path)
+            self.paths.append(str(path))
+            assert path.suffix == ".pdf"
+            assert path.is_file()
+            assert path.read_bytes().startswith(b"%PDF")
+            return SimpleNamespace(semantic_role="result_table", message="ok")
+
+    tables = [
+        TableInfo(
+            id=t["id"],
+            caption=t.get("caption") or t["id"],
+            description=t.get("description") or "",
+            section=t.get("section") or "",
+            wide=bool(t.get("wide")),
+            file_path=t.get("file_path") or "",
+            content=t.get("content") or "",
+        )
+        for t in _load_meta_tables()
+    ]
+
+    fake_vlm = FakeVLMService()
+    results = await analyze_tables(fake_vlm, logging.getLogger(__name__), tables)
+
+    assert set(results) == {t.id for t in tables}
+    assert len(fake_vlm.paths) == len(tables)
 
 
 def test_build_table_preview_documents_from_meta_tables():
@@ -292,6 +337,97 @@ def test_compile_table_preview_documents_uses_unique_artifact_paths(monkeypatch,
     path1 = results["tab:a/b"]["pdf_path"]
     path2 = results["tab:a:b"]["pdf_path"]
     assert path1 != path2
+
+
+def test_build_section_table_preview_documents_preserves_full_section_content():
+    """
+    Section preview helpers should preserve prose plus all table environments together.
+    """
+    from src.agents.shared.table_converter import build_section_table_preview_documents
+
+    section_contents = {
+        "results": (
+            "We compare zero-shot retrieval in Table~\\ref{tab:zs} and ablations in "
+            "Table~\\ref{tab:abl}.\n\n"
+            "\\begin{table}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Zero-shot retrieval}\\label{tab:zs}\n"
+            "\\begin{tabular}{lc}\nA & B \\\\\n\\end{tabular}\n"
+            "\\end{table}\n\n"
+            "Both tables are discussed together in the same section preview.\n\n"
+            "\\begin{table*}[htbp]\n"
+            "\\centering\n"
+            "\\caption{Ablations}\\label{tab:abl}\n"
+            "\\begin{tabular}{lcc}\nA & B & C \\\\\n\\end{tabular}\n"
+            "\\end{table*}"
+        ),
+        "introduction": "No table environment appears here.",
+    }
+
+    previews = build_section_table_preview_documents(
+        section_contents,
+        column_format="double",
+    )
+
+    assert set(previews) == {"results"}
+    tex = previews["results"]
+    assert "\\documentclass[twocolumn]{article}" in tex
+    assert "We compare zero-shot retrieval" in tex
+    assert "Both tables are discussed together" in tex
+    assert tex.count("\\begin{table") == 2
+    assert "\\label{tab:zs}" in tex
+    assert "\\label{tab:abl}" in tex
+
+
+def test_compile_section_table_preview_documents_reports_section_artifacts(monkeypatch, tmp_path):
+    """
+    compile_section_table_preview_documents should write canonical section-preview artifacts.
+    """
+    from src.agents.shared import table_converter as tc
+
+    class _Proc:
+        def __init__(self, returncode=0):
+            self.returncode = returncode
+            self.stdout = ""
+            self.stderr = ""
+
+    def _fake_run(cmd, capture_output, text, encoding, errors, timeout, cwd):
+        out_dir = Path(cmd[cmd.index("-output-directory") + 1])
+        tex_name = Path(cmd[-1]).stem
+        (out_dir / f"{tex_name}.pdf").write_bytes(b"%PDF-1.4 mock")
+        (out_dir / f"{tex_name}.log").write_text(
+            "LaTeX Warning: section preview warning",
+            encoding="utf-8",
+        )
+        return _Proc(returncode=0)
+
+    monkeypatch.setattr(tc.subprocess, "run", _fake_run)
+
+    output_dir = tmp_path / "analysis" / "tables" / "section_preview"
+    results = tc.compile_section_table_preview_documents(
+        section_preview_docs={
+            "results": (
+                "\\documentclass{article}\n"
+                "\\begin{document}\n"
+                "Section-level preview.\n"
+                "\\begin{table}[htbp]\n"
+                "\\caption{Results}\\label{tab:r}\n"
+                "\\begin{tabular}{lc}\n"
+                "A & B \\\\\n"
+                "\\end{tabular}\\end{table}\n"
+                "\\end{document}\n"
+            )
+        },
+        output_dir=str(output_dir),
+    )
+
+    result = results["results"]
+    assert result["section_type"] == "results"
+    assert result["table_id"] == "section:results"
+    assert Path(result["tex_path"]).parent == output_dir.resolve()
+    assert Path(result["pdf_path"]).exists()
+    assert Path(result["log_path"]).exists()
+    assert result["warnings"] == ["section preview warning"]
 
 
 @pytest.mark.skipif(shutil.which("pdflatex") is None, reason="pdflatex is not installed")

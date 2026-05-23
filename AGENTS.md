@@ -14,13 +14,13 @@ Repository-level instructions for coding agents working on EasyPaper.
 - Plugin manifest: `plugins/easypaper/.claude-plugin/plugin.json`
 - Plugin commands: `plugins/easypaper/commands/`
 - Plugin skills: `plugins/easypaper/skills/`
-- OpenCode/OpenClaw config: `.opencode/opencode.json`
+- OpenClaw skill docs: `openclaw_skill/SKILL.md`
 
 ## EasyPaper Workflow
 
 For end-to-end paper generation, use the Python SDK directly:
 
-1. **Use the `paper-from-metadata` skill** (in `plugins/easypaper/skills/paper-from-metadata/SKILL.md`):
+1. **Use the `easypaper-paper-from-metadata` skill** (in `plugins/easypaper/skills/easypaper-paper-from-metadata/SKILL.md`):
    - Check if user has complete metadata (file or JSON)
    - If missing, collect interactively (title, idea_hypothesis, method, data, experiments, references)
    - Generate paper using EasyPaper SDK:
@@ -36,7 +36,7 @@ For end-to-end paper generation, use the Python SDK directly:
 
 3. **Optional FastAPI server** (for external integrations):
    - `uv run uvicorn src.main:app --reload --port 8000`
-   - Endpoints: `POST /metadata/generate`, `POST /metadata/generate/section`
+  - Endpoints: `POST /metadata/generate`, `POST /metadata/generate/stream`, `POST /metadata/prepare-plan`, `POST /metadata/generate-from-plan/stream`, `POST /metadata/generate-from-folder`, `POST /metadata/generate/section`
 
 ## Required Metadata Fields
 
@@ -54,11 +54,11 @@ Optional fields include `style_guide`, `target_pages`, `template_path`, `compile
 - Backend YAML skills remain under `skills/` and are loaded by Python service config.
 - Claude/OpenCode skill prompts live under `plugins/easypaper/skills/*/SKILL.md`.
 - Main skills:
- - `paper-from-metadata`: Unified skill for metadata collection and paper generation
- - `interactive-metadata-build`: Claude-driven, conversational build of `PaperMetaData` from a research-materials folder (slash command `/easypaper-metadata-build`); complementary to the SDK one-shot `generate_metadata_from_folder` path
- - `setup-environment`: Automatic environment setup (Python, LaTeX)
- - `venue-selection`: Venue-specific formatting
- - `academic-writing-rules`: Academic writing conventions
+ - `easypaper-paper-from-metadata`: Unified skill for metadata collection and paper generation
+ - `easypaper-interactive-metadata-build`: Claude-driven, conversational build of `PaperMetaData` from a research-materials folder (slash command `/easypaper-metadata-build`); complementary to the SDK one-shot `generate_metadata_from_folder` path
+ - `easypaper-setup-environment`: Automatic environment setup (Python, LaTeX)
+ - `easypaper-venue-selection`: Venue-specific formatting
+ - `easypaper-academic-writing-rules`: Academic writing conventions
 
 ## Validation Checklist
 

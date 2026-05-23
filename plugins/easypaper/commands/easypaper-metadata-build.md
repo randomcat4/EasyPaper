@@ -1,31 +1,39 @@
-Interactively build EasyPaper PaperMetaData from a research-materials folder, using Claude Code's own file-investigation tools and other installed skills (`paperhub-*`, `pdf`, `exa-search`, `sequential-thinking`, `deep-research`). Output is a JSON file consumable by `/paper-from-metadata`.
+Interactively build EasyPaper metadata from a research-materials folder using Claude Code's file-investigation tools. Output is JSON consumable by `/easypaper-paper-from-metadata`.
 
-Use this command when the user wants Claude to **co-author** the metadata interactively, instead of running the SDK one-shot pipeline `ep.generate_metadata_from_folder(...)`.
+Use this command when the user wants Claude to co-author metadata instead of running the SDK one-shot `ep.generate_metadata_from_folder(...)` pipeline silently.
 
-## Execution contract
+## Execution Contract
 
-1. **FIRST**, present the three modes to the user and wait for an explicit choice (do not auto-select; mark `warm-start` as recommended):
-   - `[1] cold` — Claude walks the folder alone, no Python SDK call. Best for small folders or full transparency.
-   - `[2] warm-start` (recommended) — call `ep.generate_metadata_from_folder(materials_root, max_figures=12, max_tables=12, vision_enrich_figures=False)` once, then walk the user through every field for review/edit.
-   - `[3] refine` — load an existing `metadata.json`, run `build_eval`, walk the user through fixing failures and warnings.
-2. After the mode is confirmed, ask for the corresponding input:
-   - `cold` / `warm-start` → ask for `materials_root` (absolute path); verify it is an existing directory.
-   - `refine` → ask for the existing `metadata.json` path; verify it exists.
-3. Hand off to the `interactive-metadata-build` skill — it owns the 6-phase workflow (Mode Selection → Discovery → Field Drafting → Asset Selection → References → Validate & Save → Handoff).
-4. Validate the in-memory metadata using `experiments/universal_metadata_generator/run_metadata_e2e_eval.py:build_eval` before saving. Do not write to disk if `pass_core` is `False`.
-5. Save to `<materials_root>/easypaper_metadata.json` (default) and tell the user to run `/paper-from-metadata` next.
+1. Present the three modes and wait for an explicit choice:
+   - `[1] cold` — Claude walks the folder alone, no Python SDK call.
+   - `[2] warm-start` (recommended) — call `ep.generate_metadata_from_folder(materials_root, max_figures=12, max_tables=12, vision_enrich_figures=False)` once, then review/edit every field with the user.
+   - `[3] refine` — load an existing metadata JSON, validate it with the inline checks below, then walk the user through fixes and warnings.
+2. Ask for the corresponding input:
+   - `cold` / `warm-start`: `materials_root`; resolve it and verify it is an existing directory.
+   - `refine`: existing metadata JSON path; verify it exists.
+3. Ask for optional style/template settings:
+   - `style_guide`: target venue or style guide.
+   - `template_path`: path to the LaTeX template zip if known. If relative, interpret it relative to the saved metadata file location during generation.
+4. Hand off to the `easypaper-interactive-metadata-build` skill for the detailed 6-phase workflow.
+5. Save to `<materials_root>/easypaper_metadata.json` by default and tell the user to run `/easypaper-paper-from-metadata` next.
 
-## Output rules (must match SDK schema)
+## Inline Validation Rules
 
-- `materials_root` is absolute; `figures[].file_path` and `tables[].file_path` are **relative POSIX** under `materials_root` (this differs from `/paper-from-metadata` which expects absolute paths for hand-written metadata).
-- Figure IDs use `f"fig:h{sha256(rel.lower()).hexdigest()[:12]}"`.
-- Table IDs use `f"tab:h{sha256(rel).hexdigest()[:12]}"` (no lowercasing).
-- Field names in prose are exactly: `title, idea_hypothesis, method, data, experiments`.
+Before saving, validate the in-memory metadata with public SDK/Pydantic plus explicit checks:
 
-## Fallbacks
+- `PaperGenerationRequest.model_validate(metadata_dict)` succeeds.
+- `title`, `idea_hypothesis`, `method`, `data`, and `experiments` are non-empty strings.
+- `materials_root` is set to a resolved directory for folder-derived metadata.
+- `figures[].file_path` and `tables[].file_path` are relative POSIX paths under `materials_root`.
+- Figure ids use the `fig:` prefix; table ids use the `tab:` prefix.
+- Figure and table counts are within the selected caps.
+- Empty `references` is a warning, not a hard failure.
 
-- `easypaper` package not installed → use `setup-environment` skill first.
-- `warm-start` SDK call fails → fall back to `cold` mode and inform the user.
-- Validation fails → loop back to the failing phase; never save a failing metadata.
+## Output Rules
+
+- `materials_root` is an absolute path to the source folder.
+- Figure/table paths are relative POSIX paths under `materials_root`.
+- Do not convert folder-derived figure/table paths to absolute paths in the saved metadata.
+- `template_path` may be omitted or written relative to the metadata file location when it is part of the same portable project.
 
 $ARGUMENTS

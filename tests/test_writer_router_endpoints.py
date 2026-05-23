@@ -1,6 +1,8 @@
 """
 Endpoint-level compatibility tests for the public writer router.
 """
+from unittest.mock import patch
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -151,3 +153,86 @@ def test_writer_assemble_paper_endpoint_compat():
     assert data["paper_title"] == "Demo Paper"
     assert len(data["sections_status"]) == 1
     assert data["sections_status"][0]["status"] == "ok"
+
+
+def test_writer_assemble_paper_compile_uses_sections_payload():
+    client = _make_client()
+    captured_requests = []
+
+    class _FakeResponse:
+        def __init__(self, payload):
+            self.status_code = 200
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    class _FakeAsyncClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json, timeout):
+            captured_requests.append((url, json, timeout))
+            return _FakeResponse(
+                {
+                    "status": "ok",
+                    "result": {
+                        "pdf_path": "/tmp/easypaper-writer-router-test/demo.pdf",
+                    },
+                }
+            )
+
+    with patch("httpx.AsyncClient", _FakeAsyncClient):
+        response = client.post(
+            "/agent/writer/assemble-paper",
+            json={
+                "paper_title": "Demo Paper",
+                "output_dir": "/tmp/easypaper-writer-router-test",
+                "compile_pdf": True,
+                "sections": [
+                    {
+                        "section_type": "introduction",
+                        "enabled": True,
+                        "payload": {
+                            "request_id": "req-3",
+                            "section_type": "introduction",
+                            "section_title": "Introduction",
+                            "user_prompt": "Write intro",
+                            "constraints": {
+                                "citation_format": "cite",
+                                "additional_instructions": [],
+                            },
+                            "resources": {
+                                "references": [],
+                                "figures": [],
+                                "tables": [],
+                                "equations": [],
+                            },
+                            "argument": {
+                                "thesis": "Intro thesis",
+                                "main_points": [],
+                                "background_context": [],
+                            },
+                        },
+                    }
+                ],
+            },
+        )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "ok"
+    assert data["pdf_path"] == "/tmp/easypaper-writer-router-test/demo.pdf"
+    assert len(captured_requests) == 1
+    url, payload, timeout = captured_requests[0]
+    assert url.endswith("/agent/typesetter/compile")
+    assert timeout == 300.0
+    assert "latex_content" not in payload["payload"]
+    assert payload["payload"]["sections"] == {
+        "introduction": "Generated introduction content.",
+    }
+    assert payload["payload"]["section_order"] == ["introduction"]
+    assert payload["payload"]["section_titles"] == {"introduction": "Introduction"}

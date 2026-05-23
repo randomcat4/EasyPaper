@@ -12,6 +12,7 @@ from src.agents.planner_agent.models import (
     SectionPlan,
     SubSectionPlan,
     ParagraphPlan,
+    ParagraphPresentation,
     PaperPlan,
     PlanRequest,
 )
@@ -75,6 +76,52 @@ class TestSectionPlanMissionFields:
         sp = SectionPlan(**old_data)
         assert sp.mission == ""
         assert sp.key_content == []
+
+
+class TestParagraphPresentation:
+    """ParagraphPlan should carry paragraph-internal presentation intent."""
+
+    def test_default_presentation_is_prose(self):
+        para = ParagraphPlan(key_point="Motivate the problem.")
+
+        assert para.presentation.mode == "prose"
+        assert para.presentation.list_items == []
+
+    def test_presentation_serialization_roundtrip(self):
+        para = ParagraphPlan(
+            key_point="Summarize the contributions.",
+            role="conclusion",
+            presentation=ParagraphPresentation(
+                mode="prose_with_list",
+                list_label="Our contributions are as follows:",
+                list_items=["We propose a lightweight bridge.", "We validate it on VQA."],
+                closing_guidance="End with a roadmap sentence.",
+            ),
+        )
+
+        dumped = para.model_dump()
+        restored = ParagraphPlan(**dumped)
+
+        assert dumped["presentation"]["mode"] == "prose_with_list"
+        assert restored.presentation.list_label == "Our contributions are as follows:"
+        assert restored.presentation.list_items == [
+            "We propose a lightweight bridge.",
+            "We validate it on VQA.",
+        ]
+        assert restored.presentation.closing_guidance == "End with a roadmap sentence."
+
+    def test_backward_compat_without_presentation(self):
+        old_data = {
+            "key_point": "Existing plan paragraph.",
+            "supporting_points": ["detail"],
+            "approx_sentences": 4,
+            "role": "evidence",
+        }
+
+        para = ParagraphPlan(**old_data)
+
+        assert para.presentation.mode == "prose"
+        assert para.supporting_points == ["detail"]
 
 
 class TestSubSectionPlanNewFields:
@@ -541,6 +588,12 @@ class TestPlanFlatParagraphs:
                         "supporting_points": ["architecture", "two-stage training"],
                         "approx_sentences": 3,
                         "role": "conclusion",
+                        "presentation": {
+                            "mode": "prose_with_list",
+                            "list_label": "Our contributions are as follows:",
+                            "list_items": ["architecture", "two-stage training"],
+                            "closing_guidance": "End with a roadmap.",
+                        },
                     },
                 ],
             }
@@ -558,6 +611,8 @@ class TestPlanFlatParagraphs:
         assert all(isinstance(p, ParagraphPlan) for p in paragraphs)
         assert paragraphs[0].key_point == "Vision-language models face a modality gap."
         assert paragraphs[1].approx_sentences == 4
+        assert paragraphs[2].presentation.mode == "prose_with_list"
+        assert paragraphs[2].presentation.list_items == ["architecture", "two-stage training"]
 
     @pytest.mark.asyncio
     async def test_prompt_uses_mission_not_raw_metadata(self, planner):
@@ -588,6 +643,9 @@ class TestPlanFlatParagraphs:
         assert "Describe the architecture." in prompt
         assert "encoder design" in prompt
         assert "introduction covered background" in prompt
+        assert '"presentation"' in prompt
+        assert '"prose_with_list"' in prompt
+        assert "presentation.list_items" in prompt
 
 
 # =========================================================================

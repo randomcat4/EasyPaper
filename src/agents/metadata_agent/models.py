@@ -88,7 +88,8 @@ class FigureSpec(BaseModel):
         - `caption` (str): Figure caption
         - `description` (str): Helps Writer understand/reference the figure
         - `section` (str): Suggested section placement
-        - `file_path` (str, optional): Path to figure file (PDF, PNG, JPEG)
+        - `file_path` (str, optional): Path to the source figure file
+        - `derived_file_path` (str, optional): Staged LaTeX-compatible render path
         - `wide` (bool): If True, use figure* for double-column spanning
         - `auto_generate` (bool): Mark for future auto-generation
         - `generation_prompt` (str, optional): Dreamer idea/prompt. Explicit value wins.
@@ -101,7 +102,8 @@ class FigureSpec(BaseModel):
     section: str = ""                    # Suggested section placement
     
     # Source
-    file_path: Optional[str] = None      # "figures/model.pdf"
+    file_path: Optional[str] = None      # Source identity, e.g. "figures/model.tiff"
+    derived_file_path: Optional[str] = None  # Staged compile artifact, e.g. ".easypaper/derived_figures/model.pdf"
     
     # Layout
     wide: bool = False                   # If True, use figure* for double-column spanning
@@ -111,6 +113,11 @@ class FigureSpec(BaseModel):
     generation_prompt: Optional[str] = None  # Dreamer idea/prompt; explicit value wins
     style: Optional[str] = None              # Dreamer style/venue; explicit value wins
     target_type: Optional[str] = None        # Dreamer target type; explicit value wins
+    semantic_role: str = ""                  # conceptual_framework, pipeline, result_plot, etc.
+    supplementation_rationale: str = ""      # Why the figure belongs in the narrative
+    supplemental: bool = False               # True when EasyPaper autonomously added it
+    generated_by: str = ""                   # e.g. easypaper_figure_supplementation
+    support_signals: List[str] = Field(default_factory=list)
 
 
 class TableSpec(BaseModel):
@@ -186,6 +193,7 @@ class PaperMetaData(BaseModel):
     # Figures and tables (optional)
     figures: List[FigureSpec] = Field(default_factory=list)  # Optional figures
     tables: List[TableSpec] = Field(default_factory=list)    # Optional tables
+    enable_figure_supplementation: bool = False
     # Root folder for resolving relative figure/table paths in downstream generation
     materials_root: Optional[str] = None
     code_repository: Optional[CodeRepositorySpec] = None
@@ -269,6 +277,9 @@ class PaperGenerationRequest(BaseModel):
     # Figures and tables (optional)
     figures: List[FigureSpec] = Field(default_factory=list)
     tables: List[TableSpec] = Field(default_factory=list)
+    enable_figure_supplementation: bool = False
+    # Root folder for resolving relative figure/table paths in downstream generation
+    materials_root: Optional[str] = None
     code_repository: Optional[CodeRepositorySpec] = None
     export_prompt_traces: bool = False
     
@@ -318,6 +329,8 @@ class PaperGenerationRequest(BaseModel):
             target_pages=self.target_pages,
             figures=self.figures,
             tables=self.tables,
+            enable_figure_supplementation=self.enable_figure_supplementation,
+            materials_root=self.materials_root,
             code_repository=self.code_repository,
             export_prompt_traces=self.export_prompt_traces,
         )
@@ -362,6 +375,9 @@ class PaperGenerationResult(BaseModel):
     target_word_count: Optional[int] = None
     review_iterations: int = 0
     errors: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    citation_audit: Optional[Dict[str, Any]] = None
+    citation_audit_path: Optional[str] = None
     usage: Optional[Dict[str, Any]] = None
 
 
@@ -490,6 +506,7 @@ class PlanResult(BaseModel):
     converted_tables: Dict[str, str] = Field(default_factory=dict)
     metadata_input: Dict[str, Any] = Field(default_factory=dict)
     errors: List[str] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
     template_path: Optional[str] = None
     target_pages: Optional[int] = None
     exemplar_analysis: Optional[Dict[str, Any]] = None
@@ -497,6 +514,20 @@ class PlanResult(BaseModel):
     paper_dir: Optional[str] = None
     plan_review: Optional[Dict[str, Any]] = None
     plan_review_iterations: List[Dict[str, Any]] = Field(default_factory=list)
+    figure_supplementation_trace: Optional[Dict[str, Any]] = None
+
+    @model_validator(mode="after")
+    def validate_execution_contract(self) -> "PlanResult":
+        """
+        Validate the resumable execution contract for metadata-agent plans.
+
+        ``paper_plan={}`` is reserved for planning-failure payloads and must be
+        paired with at least one error so callers do not accidentally resume from
+        an empty successful plan.
+        """
+        if not self.paper_plan and not self.errors:
+            raise ValueError("paper_plan may be empty only when errors are present")
+        return self
 
 
 class SectionBlueprint(BaseModel):
@@ -580,14 +611,14 @@ class StructuralAction(BaseModel):
         - Generated by _plan_overflow_strategy and executed before word-level revisions
 
     - **Fields**:
-        - `action_type` (str): One of 'resize_figure', 'downgrade_wide', 'move_figure',
+        - `action_type` (str): One of 'resize_figure', 'downgrade_wide',
           'move_table', 'create_appendix'
         - `target_id` (str): LaTeX label of the target element (e.g. "fig:arch")
         - `section` (str): Which section the element currently lives in
         - `params` (Dict): Action-specific parameters
           - resize_figure: {"width": "0.8\\linewidth"}
           - downgrade_wide: {}  (figure* -> figure)
-          - move_figure/move_table: {}  (move to appendix)
+          - move_table: {}  (move to appendix)
           - create_appendix: {}
         - `estimated_savings` (float): Estimated page savings from this action
     """

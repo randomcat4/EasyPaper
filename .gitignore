@@ -41,6 +41,9 @@ configs/*.yml
 examples/*
 !examples/sdk_demo.py
 !examples/config.example.yaml
+!examples/meta.json
+!examples/template/
+!examples/template/**
 example_jsons/
 case1/
 

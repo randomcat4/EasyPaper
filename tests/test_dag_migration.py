@@ -763,11 +763,14 @@ class TestMetaDataAgentWiring:
         assert MetaDataAgent is not None
         assert ReviewOrchestrator is not None
 
-    def test_metadata_agent_has_dag_aware_methods(self):
+    def test_metadata_agent_and_exporter_wiring(self):
         from src.agents.metadata_agent.metadata_agent import MetaDataAgent
+        from src.agents.metadata_agent.artifact_exporter import ArtifactExporter
+
         assert hasattr(MetaDataAgent, 'generate_paper')
-        assert hasattr(MetaDataAgent, '_save_artifact')
-        assert hasattr(MetaDataAgent, '_save_compilation_output')
+        assert ArtifactExporter is not None
+        assert hasattr(ArtifactExporter, 'save_artifact')
+        assert hasattr(ArtifactExporter, 'save_compilation_output')
 
     def test_orchestrator_import(self):
         from src.agents.metadata_agent.orchestrator import ReviewOrchestrator
@@ -979,7 +982,7 @@ class TestEvidenceCheckerCitationKeyResolution:
             node_id="FIG001",
             node_type=EvidenceNodeType.FIGURE,
             content="Architecture diagram",
-            source_path="figures/arch.png",
+            source_path="fig:arch",
         ))
         dag.add_claim(ClaimNode(
             node_id="CLM001",
@@ -1032,6 +1035,13 @@ class TestEvidenceCheckerCitationKeyResolution:
         content = r"As shown in Figure \ref{FIG001}, the architecture..."
         assert EvidenceChecker._check_evidence_references(content, ["FIG001"], dag) is True
 
+    def test_check_refs_non_literature_matches_source_path_label(self):
+        """Figure evidence should match the emitted LaTeX label, not only the DAG node ID."""
+        from src.agents.reviewer_agent.checkers.evidence_check import EvidenceChecker
+        dag = self._build_dag_with_literature()
+        content = r"As shown in Figure~\ref{fig:arch}, the architecture..."
+        assert EvidenceChecker._check_evidence_references(content, ["FIG001"], dag) is True
+
     def test_check_refs_multi_cite_command(self):
         """\\cite{key1,alayrac2022flamingo,key3} should match LIT001."""
         from src.agents.reviewer_agent.checkers.evidence_check import EvidenceChecker
@@ -1082,3 +1092,34 @@ class TestEvidenceCheckerCitationKeyResolution:
         assert "alayrac2022flamingo" in prompt
         assert "LIT001" not in prompt
         assert "Required citation keys" in prompt
+
+    def test_revision_prompt_uses_refs_for_non_literature_targets(self):
+        """Figure/table evidence should be requested via \\ref{}, not \\cite{}."""
+        from src.agents.reviewer_agent.checkers.evidence_check import EvidenceChecker
+        from src.agents.reviewer_agent.models import FeedbackResult, Severity
+        checker = EvidenceChecker()
+        feedback = FeedbackResult(
+            checker_name="evidence_check",
+            passed=False,
+            severity=Severity.WARNING,
+            message="test",
+            details={
+                "drifted_claims": [
+                    {
+                        "claim_id": "CLM002",
+                        "claim_text": "The architecture uses the visual pathway.",
+                        "section_type": "method",
+                        "expected_evidence": ["FIG001"],
+                        "expected_evidence_targets": {
+                            "citation_keys": [],
+                            "reference_targets": ["fig:arch"],
+                        },
+                    },
+                ],
+            },
+        )
+        prompt = checker.generate_revision_prompt("method", "some content", feedback)
+        assert "Required figure/table/code references" in prompt
+        assert "fig:arch" in prompt
+        assert "do not put these targets in \\cite{}" in prompt
+        assert "Required citation keys" not in prompt

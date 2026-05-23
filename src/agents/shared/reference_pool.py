@@ -40,6 +40,15 @@ class ReferencePool:
             initial_bibtex_list
         )
         self._discovered_refs: List[Dict[str, Any]] = []
+        for ref in self._core_refs:
+            self._ensure_validation(
+                ref,
+                status="core",
+                exportable=True,
+                reason="User-provided core reference.",
+                provenance=ref.get("source", "metadata.references"),
+                support_tags=["global"],
+            )
         self._all_keys: Set[str] = {r["ref_id"] for r in self._core_refs if r.get("ref_id")}
 
     @classmethod
@@ -230,10 +239,17 @@ class ReferencePool:
     @property
     def valid_citation_keys(self) -> Set[str]:
         """
-        All currently valid citation keys (core + discovered).
+        Citation keys that writers are allowed to cite.
 
         - **Returns**:
-            - `Set[str]`: The complete set of valid BibTeX citation keys.
+            - `Set[str]`: Core and vetted discovered BibTeX citation keys.
+        """
+        return {ref["ref_id"] for ref in self.citable_refs() if ref.get("ref_id")}
+
+    @property
+    def known_keys(self) -> Set[str]:
+        """
+        All citation keys known to the pool, including unvetted discoveries.
         """
         return set(self._all_keys)
 
@@ -263,13 +279,54 @@ class ReferencePool:
 
     def get_all_refs(self) -> List[Dict[str, Any]]:
         """
-        Get all references (core + discovered).
+        Get all references (core + discovered), including unvetted entries.
 
         - **Returns**:
             - `List[Dict]`: Combined reference list for prompt building and
               bib generation.
         """
         return self._core_refs + self._discovered_refs
+
+    def prompt_visible_refs(self, section: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        References that may be shown as non-citable context in planning prompts.
+        """
+        refs: List[Dict[str, Any]] = []
+        for ref in self.get_all_refs():
+            validation = ref.get("validation") or {}
+            if section and not self._supports_section(ref, section):
+                continue
+            prompt_ref = dict(ref)
+            prompt_ref["citation_allowed"] = self._is_citable(ref)
+            prompt_ref["validation"] = validation
+            refs.append(prompt_ref)
+        return refs
+
+    def citable_refs(self, section: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        References that may be cited in a manuscript section.
+        """
+        return [
+            ref
+            for ref in self.get_all_refs()
+            if self._is_citable(ref) and (not section or self._supports_section(ref, section))
+        ]
+
+    def citable_keys(self, section: Optional[str] = None) -> Set[str]:
+        """
+        Citation keys allowed for a manuscript section.
+        """
+        return {ref["ref_id"] for ref in self.citable_refs(section) if ref.get("ref_id")}
+
+    def exportable_refs(self) -> List[Dict[str, Any]]:
+        """
+        References allowed in the final BibTeX artifact.
+        """
+        return [
+            ref
+            for ref in self.get_all_refs()
+            if (ref.get("validation") or {}).get("exportable") is True
+        ]
 
     def has_key(self, ref_id: str) -> bool:
         """
@@ -303,14 +360,18 @@ class ReferencePool:
         ref_id: str,
         bibtex: str,
         source: str = "search",
+        validation: Optional[Dict[str, Any]] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """
-        Add a validated discovered paper to the pool.
+        Add a discovered paper to the pool.
 
         - **Description**:
             - Skips duplicates (returns False if ref_id already exists).
             - Parses the BibTeX to extract metadata.
             - Tracks provenance via `source` field.
+            - Defaults to unvetted/non-exportable unless a validation envelope
+              explicitly promotes the reference.
 
         - **Args**:
             - `ref_id` (str): The BibTeX citation key.
@@ -321,11 +382,51 @@ class ReferencePool:
             - `bool`: True if added, False if duplicate.
         """
         if ref_id in self._all_keys:
+            existing = self.get_ref(ref_id)
+            if existing is not None:
+                self._merge_discovered_metadata(existing, metadata or {})
+                if validation:
+                    self._merge_validation(existing, validation, source)
             return False
         parsed = self._parse_single_bibtex(bibtex, fallback_id=ref_id)
         parsed["source"] = source
+        self._merge_discovered_metadata(parsed, metadata or {})
+        self._ensure_validation(
+            parsed,
+            status=(validation or {}).get("status", "unvetted"),
+            exportable=(validation or {}).get("exportable", False),
+            reason=(validation or {}).get(
+                "reason", "Discovered reference requires relevance validation before citation."
+            ),
+            provenance=(validation or {}).get("provenance", source),
+            support_tags=(validation or {}).get("support_tags", []),
+        )
         self._discovered_refs.append(parsed)
         self._all_keys.add(ref_id)
+        return True
+
+    def promote_ref(
+        self,
+        ref_id: str,
+        evidence: str,
+        support_tags: List[str],
+        provenance: str = "planner_relevance_filter",
+    ) -> bool:
+        """
+        Promote a known discovered reference to citable/exportable status.
+        """
+        if not evidence or not support_tags:
+            return False
+        ref = self.get_ref(ref_id)
+        if not ref:
+            return False
+        ref["validation"] = {
+            "status": "vetted",
+            "exportable": True,
+            "reason": evidence,
+            "provenance": provenance,
+            "support_tags": list(dict.fromkeys(support_tags)),
+        }
         return True
 
     def to_bibtex(self) -> str:
@@ -336,7 +437,7 @@ class ReferencePool:
             - `str`: Combined BibTeX string for the entire pool.
         """
         bib_entries = []
-        for ref in self.get_all_refs():
+        for ref in self.exportable_refs():
             if ref.get("bibtex"):
                 bib_entries.append(ref["bibtex"])
             else:
@@ -527,6 +628,80 @@ class ReferencePool:
         return parsed
 
     @staticmethod
+    def _ensure_validation(
+        ref: Dict[str, Any],
+        *,
+        status: str,
+        exportable: bool,
+        reason: str,
+        provenance: str,
+        support_tags: List[str],
+    ) -> None:
+        existing = ref.get("validation") if isinstance(ref.get("validation"), dict) else {}
+        existing_tags = existing.get("support_tags") or []
+        merged_tags = list(dict.fromkeys([str(tag) for tag in existing_tags + (support_tags or []) if tag]))
+        ref["validation"] = {
+            "status": existing.get("status", status),
+            "exportable": bool(existing.get("exportable", exportable)),
+            "reason": existing.get("reason", reason),
+            "provenance": existing.get("provenance", provenance),
+            "support_tags": merged_tags,
+        }
+
+    @staticmethod
+    def _merge_discovered_metadata(ref: Dict[str, Any], metadata: Dict[str, Any]) -> None:
+        if not metadata:
+            return
+        for key in (
+            "title",
+            "year",
+            "abstract",
+            "venue",
+            "citation_count",
+            "open_access_pdf",
+            "arxiv_id",
+        ):
+            value = metadata.get(key)
+            if value not in (None, ""):
+                ref[key] = value
+        authors = metadata.get("authors")
+        if authors and not ref.get("authors"):
+            if isinstance(authors, list):
+                ref["authors"] = " and ".join(str(author) for author in authors if author)
+            else:
+                ref["authors"] = authors
+
+    @staticmethod
+    def _merge_validation(ref: Dict[str, Any], validation: Dict[str, Any], source: str) -> None:
+        existing = ref.get("validation") if isinstance(ref.get("validation"), dict) else {}
+        existing_tags = existing.get("support_tags") or []
+        incoming_tags = validation.get("support_tags") or []
+        status = existing.get("status") or validation.get("status", "unvetted")
+        if validation.get("status") == "vetted" or status == "core":
+            status = existing.get("status") if existing.get("status") == "core" else "vetted"
+        ref["validation"] = {
+            "status": status,
+            "exportable": bool(existing.get("exportable") or validation.get("exportable", False)),
+            "reason": validation.get("reason") or existing.get("reason") or (
+                "Discovered reference requires relevance validation before citation."
+            ),
+            "provenance": validation.get("provenance") or existing.get("provenance") or source,
+            "support_tags": list(
+                dict.fromkeys(str(tag) for tag in existing_tags + incoming_tags if tag)
+            ),
+        }
+
+    @staticmethod
+    def _is_citable(ref: Dict[str, Any]) -> bool:
+        validation = ref.get("validation") or {}
+        return validation.get("status") in {"core", "vetted"} and validation.get("exportable") is True
+
+    @staticmethod
+    def _supports_section(ref: Dict[str, Any], section: str) -> bool:
+        tags = set((ref.get("validation") or {}).get("support_tags") or [])
+        return "global" in tags or section in tags
+
+    @staticmethod
     def _parse_single_bibtex(bibtex: str, fallback_id: str = "unknown") -> Dict[str, Any]:
         """
         Parse a single BibTeX entry string into a structured dict.
@@ -549,12 +724,22 @@ class ReferencePool:
             year_match = re.search(
                 r"year\s*=\s*[{\"]?(\d{4})[}\"]?", bibtex, re.IGNORECASE
             )
+            abstract_match = re.search(
+                r"abstract\s*=\s*[{\"]([^}\"]+)[}\"]", bibtex, re.IGNORECASE | re.DOTALL
+            )
+            venue_match = re.search(
+                r"(?:journal|booktitle)\s*=\s*[{\"]([^}\"]+)[}\"]",
+                bibtex,
+                re.IGNORECASE,
+            )
 
             return {
                 "ref_id": ref_id_match.group(1).strip() if ref_id_match else fallback_id,
                 "title": title_match.group(1) if title_match else "",
                 "authors": author_match.group(1) if author_match else "",
                 "year": int(year_match.group(1)) if year_match else None,
+                "abstract": abstract_match.group(1).strip() if abstract_match else "",
+                "venue": venue_match.group(1).strip() if venue_match else "",
                 "bibtex": bibtex,
             }
         except Exception:
@@ -710,6 +895,24 @@ class ReferencePool:
         pool = cls.__new__(cls)
         pool._core_refs = data.get("core_refs", [])
         pool._discovered_refs = data.get("discovered_refs", [])
+        for ref in pool._core_refs:
+            cls._ensure_validation(
+                ref,
+                status="core",
+                exportable=True,
+                reason="User-provided core reference.",
+                provenance=ref.get("source", "metadata.references"),
+                support_tags=["global"],
+            )
+        for ref in pool._discovered_refs:
+            cls._ensure_validation(
+                ref,
+                status="unvetted",
+                exportable=False,
+                reason="Discovered reference requires relevance validation before citation.",
+                provenance=ref.get("source", "checkpoint"),
+                support_tags=[],
+            )
         pool._all_keys = {
             r["ref_id"]
             for r in pool._core_refs + pool._discovered_refs

@@ -8,7 +8,7 @@ Planner Agent Models
     - PaperPlan: Complete planning output
 """
 from pydantic import BaseModel, Field
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Literal
 from enum import Enum
 
 
@@ -207,6 +207,22 @@ class FigureUsagePlan(BaseModel):
     caption: str = ""
     caption_guidance: str = ""
 
+class ParagraphPresentation(BaseModel):
+    """
+    Paragraph-internal presentation guidance.
+    - **Description**:
+        - Keeps paragraph prose as the default
+        - Allows a paragraph to contain an internal list block without making
+          the entire paragraph a list
+        - Intended for patterns such as contribution summaries with prose
+          framing, itemized points, and optional closing/roadmap prose.
+    """
+    mode: Literal["prose", "prose_with_list"] = "prose"
+    list_label: str = ""
+    list_items: List[str] = Field(default_factory=list)
+    closing_guidance: str = ""
+
+
 class ParagraphPlan(BaseModel):
     """
     Planning details for a single paragraph.
@@ -221,6 +237,7 @@ class ParagraphPlan(BaseModel):
     supporting_points: List[str] = Field(default_factory=list)
     approx_sentences: int = 5
     role: str = "evidence"
+    presentation: ParagraphPresentation = Field(default_factory=ParagraphPresentation)
     references_to_cite: List[str] = Field(default_factory=list)
     figures_to_reference: List[str] = Field(default_factory=list)
     figure_usages: List[FigureUsagePlan] = Field(default_factory=list)
@@ -478,6 +495,12 @@ class FigureInfo(BaseModel):
     section: str = ""
     wide: bool = False
     file_path: str = ""
+    semantic_role: str = ""
+    supplementation_rationale: str = ""
+    supplemental: bool = False
+    generated_by: str = ""
+    target_type: str = ""
+    support_signals: List[str] = Field(default_factory=list)
 
 
 class TableInfo(BaseModel):
@@ -488,6 +511,7 @@ class TableInfo(BaseModel):
     section: str = ""
     wide: bool = False
     file_path: str = ""
+    content: str = ""
 
 
 class PlanRequest(BaseModel):

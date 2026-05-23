@@ -203,6 +203,15 @@ def create_metadata_router(agent: "MetaDataAgent") -> APIRouter:
             - Accepts the output of ``/metadata/prepare-plan``, reconstructs
               internal state, then runs Phases 1-5 with SSE streaming.
         """
+        if plan_result.errors and not plan_result.paper_plan:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "PlanResult contains planning errors and no executable paper_plan",
+                    "errors": plan_result.errors,
+                },
+            )
+
         task_id = str(uuid.uuid4())
         event_queue: asyncio.Queue[Optional[Dict[str, Any]]] = asyncio.Queue()
         feedback_queue: asyncio.Queue[Dict[str, Any]] = asyncio.Queue()
@@ -420,7 +429,12 @@ def create_metadata_router(agent: "MetaDataAgent") -> APIRouter:
             "endpoints": [
                 "POST /metadata/generate - Generate complete paper",
                 "POST /metadata/generate/stream - Generate with SSE streaming",
+                "POST /metadata/prepare-plan - Run planning phases only",
+                "POST /metadata/generate-from-plan/stream - Resume from PlanResult",
+                "POST /metadata/generate-from-folder - Generate metadata from a materials folder",
                 "POST /metadata/generate/{task_id}/feedback - Submit review feedback",
+                "POST /metadata/generate/{task_id}/cancel - Cancel generation",
+                "POST /metadata/generate/{task_id}/resume - Resume generation from checkpoint",
                 "POST /metadata/generate/section - Generate single section",
                 "GET /metadata/health - Health check",
                 "GET /metadata/schema - Get input schema",

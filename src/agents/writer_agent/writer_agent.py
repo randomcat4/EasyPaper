@@ -15,18 +15,22 @@ from typing_extensions import TypedDict, Annotated, Optional
 import operator
 import re
 import logging
-from typing import List, Dict, Any, Set
+from typing import List, Dict, Any
 from fastapi import APIRouter
 from ...config.schema import ModelConfig, ToolsConfig
 from ...prompts import PromptLoader as _PromptLoader
 from ..react_base import ReActAgent
 from .router import create_writer_router
+from .writer_helpers import (
+    build_revision_prompt,
+    clean_latex_output,
+    extract_paragraph_units,
+)
 from .models import (
-    GeneratedContent, ReviewResult, ParagraphResult,
+    ParagraphResult,
     CoreContentResult, CitationAction, CitationEditResult,
 )
 from ..shared.tools import (
-    ToolRegistry,
     CitationValidatorTool,
     WordCountTool,
     KeyPointCoverageTool,
@@ -60,7 +64,7 @@ CRITICAL RULES:
     Follow its subsection policy exactly — if it says DO NOT use \\subsection{}, you must not.
 9.2 Only use \\subsection{} commands when the Structure Quality Contract explicitly recommends them.
     By default, prefer continuous narrative prose with paragraph-level transitions.
-10. CITATION CONSTRAINT: You MUST ONLY use citation keys that are explicitly provided in the resources/references list. 
+10. CITATION CONSTRAINT: You MUST ONLY use citation keys that are explicitly provided in the resources/references list.
    DO NOT invent, hallucinate, or use any citation keys that are not in the provided list.
    DO NOT use placeholder citations like \\cite{need_citation} or similar.
    If you need to cite something but no suitable reference is provided, simply omit the \\cite command entirely and describe the concept without citation.
@@ -91,7 +95,7 @@ ACADEMIC WRITING BASELINE (always enforce):
    new concept) at the END of each sentence.
 
 FORMATTING GUIDELINES:
-- For equations: use \\begin{equation} or inline $...$ 
+- For equations: use \\begin{equation} or inline $...$
 - For lists: use \\begin{itemize} or \\begin{enumerate}
 - For emphasis: use \\textit{} or \\textbf{}
 - For code/algorithms: use \\begin{algorithm} or similar
@@ -168,17 +172,17 @@ class WriterAgentState(TypedDict):
     figure_ids: Optional[List[str]]
     table_ids: Optional[List[str]]
     llm_calls: int
-    
+
     # Iterative review fields
     iteration: int
     max_iterations: int
     enable_review: bool
-    
+
     # Review context
     valid_citation_keys: Optional[List[str]]
     target_words: Optional[int]
     key_points: Optional[List[str]]
-    
+
     # Review results
     review_result: Optional[Dict[str, Any]]
     revision_prompt: Optional[str]
@@ -186,7 +190,7 @@ class WriterAgentState(TypedDict):
     review_history: Annotated[List[Dict[str, Any]], operator.add]
     writer_response_section: Annotated[List[Dict[str, Any]], operator.add]
     writer_response_paragraph: Annotated[List[Dict[str, Any]], operator.add]
-    
+
     # Final tracking
     invalid_citations_removed: Optional[List[str]]
     paragraph_units: Optional[List[Dict[str, Any]]]
@@ -227,30 +231,34 @@ class WriterAgent(ReActAgent):
             )
         super().__init__(config, tools_config)
 
+    _build_revision_prompt = staticmethod(build_revision_prompt)
+    _extract_paragraph_units = staticmethod(extract_paragraph_units)
+    _clean_latex_output = staticmethod(clean_latex_output)
+
     def _should_revise(self, state: WriterAgentState) -> str:
         """
         Conditional edge: decide whether to revise or finish.
-        
+
         Returns:
             "revise" if revision needed, "done" otherwise
         """
         # Check if review is enabled
         if not state.get("enable_review", True):
             return "done"
-        
+
         review = state.get("review_result", {})
         iteration = state.get("iteration", 1)
         max_iter = state.get("max_iterations", 2)
-        
+
         # If review passed or max iterations reached, we're done
         if review.get("passed", True):
             print(f"[WriterAgent] Review passed at iteration {iteration}")
             return "done"
-        
+
         if iteration >= max_iter:
             print(f"[WriterAgent] Max iterations ({max_iter}) reached")
             return "done"
-        
+
         print(f"[WriterAgent] Revision needed (iteration {iteration}/{max_iter})")
         return "revise"
 
@@ -361,7 +369,7 @@ class WriterAgent(ReActAgent):
     async def mini_review(self, state: WriterAgentState) -> Dict[str, Any]:
         """
         Perform mini-review on generated content.
-        
+
         Checks:
         - Citation validity (using CitationValidatorTool)
         - Word count vs target (using WordCountTool)
@@ -369,14 +377,14 @@ class WriterAgent(ReActAgent):
         """
         content = state.get("generated_content", "")
         section_type = state.get("section_type", "unknown")
-        
+
         print(f"[WriterAgent] Mini-review for {section_type} (iteration {state.get('iteration', 1)})")
-        
+
         issues = []
         warnings = []
         invalid_citations = []
         fixed_content = content
-        
+
         # 1. Citation validation — auto-fix removes invalid keys from content,
         #    so we treat it as a warning (not a blocking issue) to avoid
         #    triggering a revision loop where the LLM reintroduces them.
@@ -384,19 +392,19 @@ class WriterAgent(ReActAgent):
         if valid_keys:
             validator = CitationValidatorTool(valid_keys)
             result = await validator.execute(content=content, fix_invalid=True)
-            
+
             if result.data:
                 invalid_citations = result.data.get("invalid_citations", [])
                 if invalid_citations:
                     fixed_content = result.data.get("fixed_content", content)
                     warnings.append(f"Auto-removed {len(invalid_citations)} invalid citations: {invalid_citations}")
-        
+
         # 2. Word count (informational only — not a pass/fail criterion)
         word_counter = WordCountTool()
         target_words = state.get("target_words")
         wc_result = await word_counter.execute(content=fixed_content, target_words=target_words)
         word_count = wc_result.data.get("word_count", 0) if wc_result.data else 0
-        
+
         # 3. Key point coverage — all key points must be addressed
         key_points = state.get("key_points", [])
         coverage = 1.0
@@ -404,7 +412,7 @@ class WriterAgent(ReActAgent):
         if key_points:
             kp_tool = KeyPointCoverageTool(key_points)
             kp_result = await kp_tool.execute(content=fixed_content)
-            
+
             if kp_result.data:
                 coverage = kp_result.data.get("coverage", 1.0)
                 missing_kps = kp_result.data.get("missing", [])
@@ -413,10 +421,10 @@ class WriterAgent(ReActAgent):
                         f"Missing key points ({coverage:.0%} coverage): "
                         + "; ".join(missing_kps[:5])
                     )
-        
+
         # Determine if passed
         passed = len(issues) == 0
-        
+
         # Build review result
         review_result = {
             "passed": passed,
@@ -428,18 +436,18 @@ class WriterAgent(ReActAgent):
             "key_point_coverage": coverage,
             "missing_key_points": missing_kps,
         }
-        
+
         # Build revision prompt if needed
         revision_prompt = None
         if not passed:
             revision_prompt = self._build_revision_prompt(review_result)
-        
+
         # Log review results
         if issues:
             print(f"[WriterAgent] Mini-review issues: {issues}")
         if warnings:
             print(f"[WriterAgent] Mini-review warnings: {warnings}")
-        
+
         return {
             "generated_content": fixed_content,  # Use fixed content with invalid citations removed
             "review_result": review_result,
@@ -453,13 +461,13 @@ class WriterAgent(ReActAgent):
         Revise content based on review feedback.
         """
         print(f"[WriterAgent] Revising content (iteration {state.get('iteration', 1) + 1})")
-        
+
         revision_prompt = state.get("revision_prompt", "")
         revision_plan = state.get("revision_plan") or {}
         previous_content = state.get("generated_content", "")
         original_user_prompt = state.get("user_prompt", "")
         section_type = state.get("section_type", "unknown")
-        
+
         # Build multi-turn conversation for revision
         messages = [
             {"role": "system", "content": REVISION_SYSTEM_PROMPT},
@@ -474,17 +482,17 @@ class WriterAgent(ReActAgent):
                 ),
             }
         ]
-        
+
         try:
             response = await self.client.chat.completions.create(
                 model=self.model_name,
                 messages=messages,
                 temperature=0.5,  # Lower temperature for revision
             )
-            
+
             revised_content = response.choices[0].message.content
             revised_content = self._clean_latex_output(revised_content)
-            
+
         except Exception as e:
             print(f"[WriterAgent] Error revising content: {e}")
             revised_content = previous_content  # Keep previous if revision fails
@@ -542,7 +550,7 @@ class WriterAgent(ReActAgent):
                     "content_changed": changed,
                 },
             })
-        
+
         return {
             "generated_content": revised_content,
             "llm_calls": state.get("llm_calls", 0) + 1,
@@ -550,32 +558,6 @@ class WriterAgent(ReActAgent):
             "writer_response_section": [section_response],
             "writer_response_paragraph": paragraph_responses,
         }
-
-    def _build_revision_prompt(self, review_result: Dict[str, Any]) -> str:
-        """
-        Build a revision prompt from review results.
-        """
-        parts = ["The following issues were found in your output:"]
-        
-        for issue in review_result.get("issues", []):
-            parts.append(f"- ISSUE: {issue}")
-        
-        for warning in review_result.get("warnings", []):
-            parts.append(f"- WARNING: {warning}")
-        
-        parts.append("\nPlease revise your output to address these issues.")
-        
-        if review_result.get("invalid_citations"):
-            parts.append(f"\nREMOVE these invalid citations completely (do not replace): {review_result['invalid_citations']}")
-
-        # Explicit guidance for missing key points
-        missing = review_result.get("missing_key_points", [])
-        if missing:
-            parts.append("\nYou MUST address the following key points that are currently missing:")
-            for kp in missing:
-                parts.append(f"  - {kp}")
-        
-        return "\n".join(parts)
 
     async def extract_references(self, state: WriterAgentState) -> Dict[str, Any]:
         """
@@ -640,76 +622,6 @@ class WriterAgent(ReActAgent):
             "writer_response_section": state.get("writer_response_section", []),
             "writer_response_paragraph": state.get("writer_response_paragraph", []),
         }
-
-    def _extract_paragraph_units(
-        self,
-        section_type: str,
-        latex_content: str,
-    ) -> List[Dict[str, Any]]:
-        """
-        Extract paragraph-addressable units from section LaTeX.
-        - **Description**:
-            - Uses blank-line paragraph splitting for stable IDs
-            - Adds a lightweight sentence split for diagnostic-level review
-        """
-        units: List[Dict[str, Any]] = []
-        if not latex_content or not latex_content.strip():
-            return units
-
-        paragraphs = [p.strip() for p in re.split(r"\n\s*\n", latex_content) if p.strip()]
-        for idx, paragraph in enumerate(paragraphs):
-            sentence_candidates = [
-                s.strip()
-                for s in re.split(r"(?<=[.!?])\s+", paragraph.replace("\n", " "))
-                if s.strip()
-            ]
-            units.append(
-                {
-                    "paragraph_id": f"{section_type}.p{idx}",
-                    "section_type": section_type,
-                    "paragraph_index": idx,
-                    "text": paragraph,
-                    "sentence_count": len(sentence_candidates),
-                    "sentences": sentence_candidates,
-                }
-            )
-        return units
-
-    def _clean_latex_output(self, content: str) -> str:
-        """
-        Clean LLM output to ensure pure LaTeX.
-        - **Description**:
-            - Removes markdown code fences
-            - Removes accidental document structure
-            - Converts residual markdown formatting to LaTeX equivalents
-        """
-        # Remove markdown code blocks
-        content = re.sub(r'^```(?:latex|tex)?\s*\n', '', content)
-        content = re.sub(r'\n```\s*$', '', content)
-        content = re.sub(r'^```\s*\n', '', content)
-        content = re.sub(r'\n```\s*$', '', content)
-        
-        # Remove any document structure if accidentally included
-        content = re.sub(r'\\documentclass.*?\n', '', content)
-        content = re.sub(r'\\begin\{document\}', '', content)
-        content = re.sub(r'\\end\{document\}', '', content)
-        content = re.sub(r'\\usepackage.*?\n', '', content)
-        
-        # --- Convert residual markdown formatting to LaTeX ---
-        # Bold: **text** or __text__ -> \textbf{text}
-        content = re.sub(r'\*\*(.+?)\*\*', r'\\textbf{\1}', content)
-        content = re.sub(r'__(.+?)__', r'\\textbf{\1}', content)
-        # Italic: *text* or _text_ -> \textit{text}
-        # (Be careful not to match LaTeX subscripts like a_i or already-converted \textbf{})
-        content = re.sub(r'(?<![\\{])\*([^*\n]+?)\*', r'\\textit{\1}', content)
-        content = re.sub(r'(?<=\s)_([^_\n]+?)_(?=[\s.,;:)])', r'\\textit{\1}', content)
-        # Inline code: `text` -> \texttt{text}
-        content = re.sub(r'`([^`\n]+?)`', r'\\texttt{\1}', content)
-        # Headings: ## Title -> \subsection{Title}
-        content = re.sub(r'^###\s+(.+)$', r'\\subsubsection{\1}', content, flags=re.MULTILINE)
-        content = re.sub(r'^##\s+(.+)$', r'\\subsection{\1}', content, flags=re.MULTILINE)
-        
-        return content.strip()
 
     async def run(
         self,

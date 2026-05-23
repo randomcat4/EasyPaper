@@ -154,7 +154,7 @@ class TestLLMAssignElements:
         )
         assert "tab:a" in result
 
-    def test_capacity_limit(self):
+    def test_semantic_assignment_does_not_balance_by_capacity(self):
         from src.agents.planner_agent.planner_agent import PlannerAgent
 
         sections = [
@@ -170,7 +170,7 @@ class TestLLMAssignElements:
             llm_response, elements, plan, max_per_section=3,
         )
         result_count = sum(1 for v in result.values() if v == "result")
-        assert result_count <= 3
+        assert result_count == 6
 
     def test_all_elements_assigned(self):
         from src.agents.planner_agent.planner_agent import PlannerAgent
@@ -321,6 +321,93 @@ class TestCompileCorePrompt:
             section_title="Method",
         )
         assert "Q-Former" in result
+
+    def test_plain_paragraph_does_not_request_itemize(self):
+        from src.agents.shared.prompt_compiler import compile_core_prompt
+        from src.agents.planner_agent.models import ParagraphPlan
+
+        para = ParagraphPlan(
+            key_point="This paragraph should remain prose.",
+            supporting_points=["detail one", "detail two"],
+            approx_sentences=4,
+        )
+
+        result = compile_core_prompt(
+            paragraph_plan=para,
+            section_type="introduction",
+            section_title="Introduction",
+        )
+
+        assert "\\begin{itemize}" not in result
+        assert "Paragraph Presentation" not in result
+
+    def test_mixed_list_presentation_requests_internal_itemize(self):
+        from src.agents.shared.prompt_compiler import compile_core_prompt
+        from src.agents.planner_agent.models import (
+            ParagraphPlan,
+            ParagraphPresentation,
+        )
+
+        para = ParagraphPlan(
+            key_point="Summarize the paper's contributions.",
+            supporting_points=["Introduce the list with prose."],
+            role="conclusion",
+            presentation=ParagraphPresentation(
+                mode="prose_with_list",
+                list_label="In summary, our contributions are as follows:",
+                list_items=[
+                    "We propose a lightweight vision-language bridge.",
+                    "We demonstrate strong zero-shot image-to-text transfer.",
+                ],
+                closing_guidance="Close with a roadmap sentence.",
+            ),
+        )
+
+        result = compile_core_prompt(
+            paragraph_plan=para,
+            section_type="introduction",
+            section_title="Introduction",
+        )
+
+        assert "Paragraph Presentation" in result
+        assert "prose lead-in before the list" in result
+        assert "do not make the entire paragraph only a list" in result
+        assert "\\begin{itemize}" in result
+        assert "\\item" in result
+        assert "\\end{itemize}" in result
+        assert "We propose a lightweight vision-language bridge." in result
+        assert "We demonstrate strong zero-shot image-to-text transfer." in result
+        assert "Close with a roadmap sentence." in result
+        assert "terminal rhetorical unit" in result
+        assert "do not add prose after \\end{itemize}" in result
+
+    def test_non_contribution_list_presentation_allows_closing_prose(self):
+        from src.agents.shared.prompt_compiler import compile_core_prompt
+        from src.agents.planner_agent.models import (
+            ParagraphPlan,
+            ParagraphPresentation,
+        )
+
+        para = ParagraphPlan(
+            key_point="Compare implementation tradeoffs.",
+            supporting_points=["Discuss options before selecting one."],
+            role="analysis",
+            presentation=ParagraphPresentation(
+                mode="prose_with_list",
+                list_label="The tradeoffs are:",
+                list_items=["Latency.", "Memory.", "Maintainability."],
+                closing_guidance="Close by selecting the implementation path.",
+            ),
+        )
+
+        result = compile_core_prompt(
+            paragraph_plan=para,
+            section_type="method",
+            section_title="Method",
+        )
+
+        assert "After the list, add a closing or roadmap sentence" in result
+        assert "terminal rhetorical unit" not in result
 
     def test_append_paragraph_entry_lists_figure_usage_summary(self):
         from src.agents.shared.prompt_compiler import _append_paragraph_entry
@@ -827,7 +914,7 @@ class TestLLMAllocationIntegration:
         assert "tab:z" in placed
 
     @pytest.mark.asyncio
-    async def test_assign_respects_capacity(self):
+    async def test_assign_preserves_semantic_section_without_capacity_balancing(self):
         from src.agents.planner_agent.planner_agent import PlannerAgent
         from src.agents.planner_agent.models import (
             PaperPlan,
@@ -890,7 +977,7 @@ class TestLLMAllocationIntegration:
         await agent._assign_figure_table_definitions(plan, request, {}, {})
 
         result_sec = next(s for s in plan.sections if s.section_type == "result")
-        assert len(result_sec.tables) <= 3
+        assert len(result_sec.tables) == 6
 
 
 # ============================= PHASE 1: PROMPT CAPTION NORMALIZATION =========
@@ -1091,14 +1178,14 @@ class TestDecomposedSubsectionHeaders:
     """_generate_section_decomposed must insert \\subsection{} headers."""
 
     def test_decomposed_inserts_subsection_headers(self):
-        """Source of _generate_section_decomposed must contain subsection
+        """Source of decomposed runner must contain subsection
         header insertion logic."""
         import inspect
-        from src.agents.metadata_agent.metadata_agent import MetaDataAgent
+        from src.agents.metadata_agent.decomposed_runner import run_decomposed_section_generation
 
-        source = inspect.getsource(MetaDataAgent._generate_section_decomposed)
+        source = inspect.getsource(run_decomposed_section_generation)
         assert "\\subsection{" in source or "subsection_title" in source, (
-            "_generate_section_decomposed must insert \\subsection{} headers "
+            "run_decomposed_section_generation must insert \\subsection{} headers "
             "before each subsection's paragraphs"
         )
 

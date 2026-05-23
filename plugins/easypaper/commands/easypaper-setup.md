@@ -2,7 +2,7 @@ Set up EasyPaper environment including Python dependencies and LaTeX toolchain.
 
 ## Execution contract
 
-1. Use the `setup-environment` skill to:
+1. Use the `easypaper-setup-environment` skill to:
    - Create isolated virtual environment (prefer `uv`, fallback to `venv`)
    - Install easypaper package
    - Check LaTeX installation and provide installation instructions if missing

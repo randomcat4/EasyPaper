@@ -37,7 +37,7 @@ If you prefer to set up manually or need to troubleshoot:
 
 ```bash
 # Set up environment
-/setup
+/easypaper-setup
 
 # Or manually:
 # Using uv (recommended)
@@ -90,15 +90,23 @@ The plugin collects metadata following the structure in `examples/meta.json`:
 
 **Optional fields:**
 - `style_guide`: Venue name (NeurIPS, ICML, ICLR, ACL, AAAI, COLM, Nature)
-- `target_pages`: Target page count (default: 20)
+- `target_pages`: Target page count (uses venue/default planning when omitted)
 - `template_path`: Custom LaTeX template path
 - `compile_pdf`: Whether to compile PDF (default: true)
-- `enable_vlm_review`: Enable review loop (default: true)
+- `enable_review`: Enable text review/revision loop (default: true)
+- `enable_vlm_review`: Enable VLM/PDF visual review and page-overflow checks (default: false)
 - `max_review_iterations`: Max review iterations (default: 3)
+- `materials_root`: Base directory for relative figure/table asset paths
 - `figures`: Array of figure objects
 - `tables`: Array of table objects
 - `code_repository`: Code repository configuration
 - `output_dir`: Output directory path
+
+Metadata files should use relative paths where practical. Figure/table assets
+resolve through `materials_root` first and then the current working directory.
+When loading metadata from a file, helper scripts set `materials_root` to the
+metadata file parent if it is missing and normalize `template_path` plus local
+`code_repository.path` before SDK execution.
 
 ## Supported Venues
 
@@ -113,10 +121,10 @@ The plugin collects metadata following the structure in `examples/meta.json`:
 ## Commands
 
 - `/easypaper` - Main command: guided workflow from setup to paper generation
-- `/setup` - Set up environment manually
-- `/paper-from-metadata` - Generate paper directly from existing metadata JSON
-- `/paper-section` - Generate or rewrite a single paper section
-- `/metadata-build` - Claude-driven interactive build of `PaperMetaData` from a research-materials folder (cold / warm-start / refine modes); complements the SDK one-shot `generate_metadata_from_folder`
+- `/easypaper-setup` - Set up environment manually
+- `/easypaper-paper-from-metadata` - Generate paper directly from existing metadata JSON
+- `/easypaper-paper-section` - Generate or rewrite a single paper section
+- `/easypaper-metadata-build` - Claude-driven interactive build of `PaperMetaData` from a research-materials folder (cold / warm-start / refine modes); complements the SDK one-shot `generate_metadata_from_folder`
 
 ## Manual Install (without Claude Code marketplace)
 
