@@ -123,7 +123,9 @@ async def generate_introduction_section(
     format_research_context_for_prompt_fn,
     get_active_skills_fn,
     generate_section_decomposed_fn,
+    effective_style_guide: Optional[str] = None,
 ) -> SectionResult:
+    style_guide = effective_style_guide or metadata.style_guide
     intro_runtime_evidence = retrieve_runtime_code_evidence_fn(
         code_context=code_context,
         section_type="introduction",
@@ -148,11 +150,11 @@ async def generate_introduction_section(
         data_summary=metadata.data,
         experiments_summary=metadata.experiments,
         references=ref_pool.citable_refs("introduction"),
-        style_guide=metadata.style_guide,
+        style_guide=style_guide,
         section_plan=section_plan,
         figures=_figures_visible_to_section(figures, "introduction"),
         tables=tables,
-        active_skills=get_active_skills_fn("introduction", metadata.style_guide),
+        active_skills=get_active_skills_fn("introduction", style_guide),
         code_context=intro_code_context,
         research_context=intro_research_context,
         enable_structure_contract=bool(
@@ -222,7 +224,9 @@ async def generate_body_section(
     format_research_context_for_prompt_fn,
     get_active_skills_fn,
     generate_section_decomposed_fn,
+    effective_style_guide: Optional[str] = None,
 ) -> SectionResult:
+    style_guide = effective_style_guide or metadata.style_guide
     section_title = (
         section_plan.section_title
         if section_plan and section_plan.section_title
@@ -269,12 +273,12 @@ async def generate_body_section(
         intro_context=intro_context,
         contributions=contributions,
         references=ref_pool.citable_refs(section_type),
-        style_guide=metadata.style_guide,
+        style_guide=style_guide,
         section_plan=section_plan,
         figures=_figures_visible_to_section(figures, section_type),
         tables=tables,
         converted_tables=converted_tables,
-        active_skills=get_active_skills_fn(section_type, metadata.style_guide),
+        active_skills=get_active_skills_fn(section_type, style_guide),
         memory_context=memory_context,
         code_context=section_code_context,
         research_context=section_research_context,

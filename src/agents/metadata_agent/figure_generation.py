@@ -139,19 +139,25 @@ def _normalize_style_guide(style_guide: str | None) -> str | None:
     return normalized
 
 
-def derive_figure_style(fig: FigureSpec, metadata: PaperMetaData) -> str:
+def derive_figure_style(
+    fig: FigureSpec,
+    metadata: PaperMetaData,
+    *,
+    style_guide: str | None = None,
+) -> str:
     """Derive the effective Dreamer style string for a figure."""
     if fig.style and fig.style.strip():
         return fig.style.strip()
 
-    normalized = _normalize_style_guide(metadata.style_guide)
+    effective_style = style_guide or metadata.style_guide
+    normalized = _normalize_style_guide(effective_style)
     if normalized in {"cvpr", "iclr", "neurips", "nature"}:
         return normalized
     if normalized in _FALLBACK_STYLE_PROMPTS:
         return _FALLBACK_STYLE_PROMPTS[normalized]
-    if metadata.style_guide and metadata.style_guide.strip():
+    if effective_style and effective_style.strip():
         return (
-            f"Publication-ready academic illustration for {metadata.style_guide.strip()}: "
+            f"Publication-ready academic illustration for {effective_style.strip()}: "
             "clean vector schematic, restrained palette, legible labels, white background."
         )
     return (
@@ -214,11 +220,16 @@ def derive_figure_idea(fig: FigureSpec, metadata: PaperMetaData) -> str:
     return "Academic paper figure illustrating the core method and experimental setup."
 
 
-def build_figure_generation_request(fig: FigureSpec, metadata: PaperMetaData) -> dict[str, str]:
+def build_figure_generation_request(
+    fig: FigureSpec,
+    metadata: PaperMetaData,
+    *,
+    style_guide: str | None = None,
+) -> dict[str, str]:
     """Build the fully resolved AcademicDreamer request payload."""
     return {
         "idea": derive_figure_idea(fig, metadata),
-        "style": derive_figure_style(fig, metadata),
+        "style": derive_figure_style(fig, metadata, style_guide=style_guide),
         "target_type": derive_figure_target_type(fig, metadata),
     }
 
@@ -345,6 +356,7 @@ async def preprocess_generated_figures(
     *,
     output_dir: str | None,
     results_dir: str | Path | None,
+    style_guide: str | None = None,
     openrouter_api_key: str | None = None,
     generator: Callable[..., Awaitable[dict[str, Any]]] | None = None,
 ) -> list[FigureSpec]:
@@ -369,7 +381,7 @@ async def preprocess_generated_figures(
         if not fig.auto_generate:
             continue
 
-        request = build_figure_generation_request(fig, metadata)
+        request = build_figure_generation_request(fig, metadata, style_guide=style_guide)
         print(
             "[MetaDataAgent] Generating figure "
             f"{fig.id} target_type={request['target_type']} style={request['style']}"

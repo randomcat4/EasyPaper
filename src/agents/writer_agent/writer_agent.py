@@ -15,12 +15,10 @@ from typing_extensions import TypedDict, Annotated, Optional
 import operator
 import re
 import logging
-from typing import List, Dict, Any
-from fastapi import APIRouter
+from typing import TYPE_CHECKING, List, Dict, Any
 from ...config.schema import ModelConfig, ToolsConfig
 from ...prompts import PromptLoader as _PromptLoader
 from ..react_base import ReActAgent
-from .router import create_writer_router
 from .writer_helpers import (
     build_revision_prompt,
     clean_latex_output,
@@ -40,6 +38,9 @@ from ..shared.tools import (
 logger = logging.getLogger("uvicorn.error")
 
 _prompt_loader = _PromptLoader()
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
 
 
 _WRITER_SYSTEM_BASE_DEFAULT = """You are an expert academic writer specializing in research paper composition.
@@ -738,7 +739,8 @@ class WriterAgent(ReActAgent):
         return "Generates LaTeX content with iterative review for academic quality"
 
     @property
-    def router(self) -> APIRouter:
+    def router(self) -> "APIRouter":
+        from .router import create_writer_router
         return create_writer_router(self)
 
     @property

@@ -8,10 +8,9 @@ VLM Review Agent
 import json
 import logging
 import os
-from typing import Dict, List, Optional, Any
+from typing import TYPE_CHECKING, Dict, List, Optional, Any
 from pathlib import Path
 
-from fastapi import APIRouter
 from langgraph.graph import StateGraph, END
 from typing_extensions import TypedDict
 
@@ -31,6 +30,9 @@ from .models import (
     SECTION_EXPAND_PRIORITY,
     WORDS_PER_PAGE,
 )
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
 from .providers.base import VLMProvider, VLMFactory
 from .utils.pdf_renderer import PDFRenderer
 from .utils.page_counter import PageCounter
@@ -958,7 +960,7 @@ class VLMReviewAgent(BaseAgent):
         return "VLM-based PDF review agent for page overflow, underfill, and layout detection"
     
     @property
-    def router(self) -> APIRouter:
+    def router(self) -> "APIRouter":
         """Return the FastAPI router for this agent"""
         from .router import create_vlm_review_router
         return create_vlm_review_router(self)

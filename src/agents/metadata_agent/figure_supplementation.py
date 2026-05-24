@@ -160,6 +160,7 @@ def analyze_figure_supplementation_need(
     *,
     research_context: Any = None,
     code_context: Any = None,
+    style_guide: str | None = None,
 ) -> tuple[List[FigureSpec], Dict[str, Any]]:
     """
     Decide whether EasyPaper may autonomously add non-result support figures.
@@ -256,7 +257,7 @@ def analyze_figure_supplementation_need(
             f"'{metadata.title}'. Show concepts, components, or workflow relationships only. "
             "Do not show empirical result curves, benchmark bars, metrics, or ablation data."
         ),
-        style=metadata.style_guide,
+        style=style_guide or metadata.style_guide,
         target_type=target_type,
         semantic_role=role,
         supplementation_rationale=rationale,

@@ -9,9 +9,8 @@ import json
 import logging
 import re
 import random
-from typing import List, Dict, Any, Optional
+from typing import TYPE_CHECKING, List, Dict, Any, Optional
 
-from fastapi import APIRouter
 from ..base import BaseAgent
 from ..shared.llm_client import LLMClient
 from ..shared.reference_assignment import claim_matrix_refs_for_section
@@ -37,6 +36,9 @@ from .models import (
     calculate_total_words,
     estimate_target_paragraphs,
 )
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
 
 
 logger = logging.getLogger("uvicorn.error")
@@ -180,7 +182,7 @@ class PlannerAgent(BaseAgent):
         self._last_plan_evolution: Optional[Dict[str, Any]] = None
         self.enable_plan_review: bool = True
         self.plan_review_max_iterations: int = 2
-        self._router = self._create_router()
+        self._router = None
 
         logger.info("PlannerAgent initialized (vlm=%s)", vlm_service is not None)
 
@@ -193,7 +195,9 @@ class PlannerAgent(BaseAgent):
         return "Creates detailed paragraph-level paper plans"
 
     @property
-    def router(self) -> APIRouter:
+    def router(self) -> "APIRouter":
+        if self._router is None:
+            self._router = self._create_router()
         return self._router
 
     @property
@@ -211,7 +215,7 @@ class PlannerAgent(BaseAgent):
             },
         ]
 
-    def _create_router(self) -> APIRouter:
+    def _create_router(self) -> "APIRouter":
         from .router import create_planner_router
         return create_planner_router(self)
 

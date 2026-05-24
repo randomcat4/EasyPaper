@@ -52,7 +52,7 @@ options = {
     "artifacts_prefix": request.artifacts_prefix or "",
 }
 
-ep = EasyPaper(config_path=str(Path("configs/openrouter.yaml").resolve()))
+ep = EasyPaper(config_path=str(Path("easypaper_config.yaml").resolve()))
 result = await ep.generate(paper_metadata, **options)
 ```
 
@@ -149,6 +149,9 @@ Folder-generated metadata:
 
 Config:
 - Resolve `config_path` before constructing `EasyPaper`.
+- Prefer the setup-generated `./easypaper_config.yaml`. If it is missing,
+  run `easypaper-setup-environment` so Claude can create it from the
+  synchronized skill-bundled `config.example.yaml` template.
 
 ## Alternative: Generate Metadata from a Materials Folder
 
@@ -158,7 +161,7 @@ When the user has a folder of research materials instead of a ready metadata JSO
 from pathlib import Path
 from easypaper import EasyPaper
 
-ep = EasyPaper(config_path=str(Path("configs/openrouter.yaml").resolve()))
+ep = EasyPaper(config_path=str(Path("easypaper_config.yaml").resolve()))
 
 metadata = await ep.generate_metadata_from_folder(
     str(Path("path/to/materials").resolve()),

@@ -14,11 +14,9 @@ import operator
 import os
 import json
 import httpx
-from typing import List, Dict, Any
-from fastapi import APIRouter
+from typing import TYPE_CHECKING, List, Dict, Any
 from ...config.schema import ModelConfig
 from ..base import BaseAgent
-from .router import create_commander_router
 from .commander_helpers import (
     build_argument_structure,
     build_node_map,
@@ -26,6 +24,11 @@ from .commander_helpers import (
     format_node_context,
     node_to_context,
 )
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
+    from .models import CanvasGraphStructure
+
 # Import unified models from Writer Agent
 from ..writer_agent.section_models import (
     Material,
@@ -851,8 +854,9 @@ class CommanderAgent(BaseAgent):
         return "Orchestrates paper writing by assembling context and compiling prompts for content generation"
 
     @property
-    def router(self) -> APIRouter:
+    def router(self) -> "APIRouter":
         """Return the FastAPI router for this agent"""
+        from .router import create_commander_router
         return create_commander_router(self)
 
     @property

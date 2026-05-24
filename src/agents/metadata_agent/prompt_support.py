@@ -10,7 +10,12 @@ from ..shared.code_context import CodeContextBuilder
 from ...models.evidence_graph import EvidenceDAG
 
 
-def get_active_skills(skill_registry, section_type: str, style_guide: str = None):
+def get_active_skills(
+    skill_registry,
+    section_type: str,
+    style_guide: str = None,
+    active_skill_names=None,
+):
     """
     Retrieve active writing skills from the skill registry.
     """
@@ -19,6 +24,7 @@ def get_active_skills(skill_registry, section_type: str, style_guide: str = None
     return skill_registry.get_writing_skills(
         section_type=section_type,
         venue=style_guide,
+        active_names=active_skill_names,
     )
 
 

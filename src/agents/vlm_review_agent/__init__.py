@@ -15,7 +15,6 @@ from .models import (
     IssueType,
 )
 from .vlm_review_agent import VLMReviewAgent
-from .router import create_vlm_review_router
 
 __all__ = [
     "VLMReviewRequest",
@@ -26,5 +25,4 @@ __all__ = [
     "IssueSeverity",
     "IssueType",
     "VLMReviewAgent",
-    "create_vlm_review_router",
 ]

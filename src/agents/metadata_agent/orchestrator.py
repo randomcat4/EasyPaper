@@ -26,11 +26,9 @@ from typing import (
 
 from ..reviewer_agent.models import (
     ConflictResolutionRecord,
-    FeedbackResult,
     ReviewResult,
     SectionFeedback,
     SemanticCheckRecord,
-    Severity,
 )
 from ..shared.session_memory import SessionMemory, ReviewRecord
 from ...models.evidence_graph import EvidenceDAG
@@ -46,7 +44,6 @@ from .models import StructuralAction
 
 if TYPE_CHECKING:
     from .models import PaperMetaData, SectionResult, PaperPlan
-    from ..planner_agent.models import PaperPlan as PlannerPaperPlan
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -391,7 +388,7 @@ class ReviewOrchestrator:
                     sections=generated_sections,
                     word_counts=word_counts,
                     target_pages=target_pages,
-                    style_guide=metadata.style_guide,
+                    style_guide=self.host._effective_style_guide(metadata),
                     template_path=template_path,
                     iteration=iteration,
                     section_targets=section_targets,
@@ -547,7 +544,7 @@ class ReviewOrchestrator:
                     pdf_path = pdf_result_path
                     compile_succeeded = True
                 else:
-                    print(f"[ReviewLoop] PDF compilation failed, treating as Typesetter review feedback")
+                    print("[ReviewLoop] PDF compilation failed, treating as Typesetter review feedback")
                     ts_feedbacks, ts_section_feedbacks = self.host._resolver._build_typesetter_feedback(
                         compile_errors=compile_errors,
                         section_errors=section_errors,
@@ -577,7 +574,7 @@ class ReviewOrchestrator:
                     last_vlm_result = await self.host._call_vlm_review(
                         pdf_path=pdf_path,
                         page_limit=target_pages or 8,
-                        template_type=metadata.style_guide or "ICML",
+                        template_type=self.host._effective_style_guide(metadata) or "ICML",
                         sections_info={
                             sr.section_type: {"word_count": sr.word_count}
                             for sr in sections_results if sr.word_count
@@ -1069,7 +1066,7 @@ class ReviewOrchestrator:
                             final_vlm_result = await self.host._call_vlm_review(
                                 pdf_path=final_pdf,
                                 page_limit=target_pages or 8,
-                                template_type=metadata.style_guide or "ICML",
+                                template_type=self.host._effective_style_guide(metadata) or "ICML",
                                 sections_info={
                                     sr.section_type: {"word_count": sr.word_count}
                                     for sr in sections_results if sr.word_count

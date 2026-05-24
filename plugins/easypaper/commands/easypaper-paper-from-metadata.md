@@ -59,7 +59,7 @@ options = {
     "artifacts_prefix": request.artifacts_prefix or "",
 }
 
-result = await EasyPaper(config_path=str(Path("configs/openrouter.yaml").resolve())).generate(
+result = await EasyPaper(config_path=str(Path("easypaper_config.yaml").resolve())).generate(
     metadata,
     **options,
 )
@@ -86,7 +86,9 @@ result = await EasyPaper(config_path=str(Path("configs/openrouter.yaml").resolve
 - Missing required fields: collect missing information interactively.
 - Invalid metadata format: show validation errors and reference `examples/meta.json`.
 - Package not installed: use `easypaper-setup-environment`.
-- Config missing: ask for config path or use the default config path if present.
+- Config missing: use `easypaper-setup-environment` to create
+  `easypaper_config.yaml` from the synchronized skill-bundled template, or ask
+  for an explicit config path.
 - Final PDF selection: prefer `result.pdf_path`, then `iteration_*_final/**/*.pdf`, latest `iteration_*`, then `paper.pdf`.
 
 $ARGUMENTS

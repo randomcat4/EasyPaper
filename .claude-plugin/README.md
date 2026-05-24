@@ -35,7 +35,12 @@ This will guide you through an interactive workflow to generate your academic pa
 
 ## Configuration
 
-Create a YAML config file (see `configs/example.yaml` in the project) with your API keys:
+If you do not already have a config, run `/easypaper-setup`. The setup skill
+creates `easypaper_config.yaml` from its bundled `config.example.yaml`, which is
+kept synchronized with the current EasyPaper `configs/example.yaml` template.
+You only need to replace the API key placeholders.
+
+For reference, a minimal agent entry looks like:
 
 ```yaml
 agents:

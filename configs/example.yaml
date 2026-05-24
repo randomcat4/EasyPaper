@@ -6,7 +6,7 @@ skills:
     - '*'
   # venue_profile: "neurips"
 
-  # Tools configuration for ReAct-enabled agents (MetaDataAgent, WriterAgent)
+# Tools configuration for ReAct-enabled agents (MetaDataAgent, WriterAgent)
 tools:
   enabled: true
   planner_structure_signals_enabled: true # Planner emits soft structure signals
