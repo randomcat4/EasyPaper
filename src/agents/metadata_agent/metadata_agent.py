@@ -31,16 +31,14 @@ import os
 import shutil
 import tempfile
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime
 from functools import partial
-from typing import List, Dict, Any, Optional, Tuple, Set
+from typing import TYPE_CHECKING, List, Dict, Any, Optional, Tuple, Set
 from pathlib import Path
 
 import httpx
-from pydantic import BaseModel
-from fastapi import APIRouter
 
-from .progress import ProgressEmitter, ProgressCallback, EventType, Phase
+from .progress import ProgressEmitter, ProgressCallback, Phase
 from ..shared.llm_client import (
     set_llm_progress_context,
     clear_llm_progress_context,
@@ -50,13 +48,12 @@ from ..shared.llm_client import (
 )
 from ..shared.usage_tracker import UsageTracker
 from ..react_base import ReActAgent
-from ...config.schema import ModelConfig, ToolsConfig
+from ...config.schema import ModelConfig, SkillsConfig, ToolsConfig
 from ..shared.reference_pool import ReferencePool
 from ..shared.core_ref_analyzer import CoreRefAnalyzer
 from ..shared.research_context_builder import ResearchContextBuilder
 from .models import (
     PaperMetaData,
-    PaperGenerationRequest,
     PaperGenerationResult,
     PlanResult,
     SectionResult,
@@ -71,18 +68,10 @@ from ..shared.prompt_compiler import (
     extract_contributions_from_intro,
 )
 from ..shared.template_analyzer import TemplateAnalyzer, TemplateWriterGuide
-from ..writer_agent.section_models import (
-    ReferenceInfo,
-    SimpleSectionInput,
-    SynthesisSectionInput,
-)
 from ..planner_agent.models import (
     PaperPlan,
     ParagraphPlan,
     SectionPlan,
-    FigureUsagePlan,
-    PlanRequest,
-    calculate_total_words,
 )
 from ..shared.table_converter import (
     build_section_table_preview_documents,
@@ -91,25 +80,12 @@ from ..shared.table_converter import (
     convert_tables,
     inject_float_refs,
 )
-from ..shared.session_memory import SessionMemory, ReviewRecord
+from ..shared.session_memory import SessionMemory
 from ..shared.code_context import (
-    CodeContextBuilder,
-    format_code_context_for_planner,
     render_code_repository_summary_markdown,
 )
 from ...evidence.dag_builder import DAGBuilder
 from ...models.evidence_graph import EvidenceDAG
-from ..reviewer_agent.models import (
-    ReviewResult,
-    FeedbackResult,
-    Severity,
-    SectionFeedback,
-    RevisionTask,
-    ConflictResolutionRecord,
-    SemanticCheckRecord,
-    HierarchicalFeedbackItem,
-    FeedbackLevel,
-)
 from .models import FigureSpec, TableSpec
 from .figure_generation import preprocess_generated_figures
 from .figure_supplementation import analyze_figure_supplementation_need
@@ -195,6 +171,10 @@ from .decomposed_verification import (
 )
 from .decomposed_runner import run_decomposed_section_generation
 from ...prompts import PromptLoader as _PromptLoader
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
+    from ..base import BaseAgent
 
 _prompt_loader = _PromptLoader()
 
@@ -342,12 +322,10 @@ class MetaDataAgent(ReActAgent):
         super().__init__(config, tools_config)
         self.results_dir = Path(__file__).parent.parent.parent.parent / "results"
         self.results_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            self._router = self._create_router()
-        except Exception:
-            self._router = None
+        self._router = None
         # Skill registry — injected post-construction by agents/__init__.py
         self._skill_registry = None
+        self._skills_config: Optional[SkillsConfig] = None
         # Peer agent references — injected post-construction via set_peers()
         self._writer = None
         self._reviewer = None
@@ -431,11 +409,32 @@ class MetaDataAgent(ReActAgent):
         section_type: str,
         style_guide: Optional[str] = None,
     ):
-        return get_active_skills(self._skill_registry, section_type, style_guide)
+        active_names = (
+            self._skills_config.active_skills
+            if self._skills_config and self._skills_config.enabled
+            else None
+        )
+        effective_style = style_guide or self._configured_venue_profile()
+        return get_active_skills(
+            self._skill_registry,
+            section_type,
+            effective_style,
+            active_names,
+        )
+
+    def _configured_venue_profile(self) -> Optional[str]:
+        if self._skills_config and self._skills_config.enabled:
+            return self._skills_config.venue_profile
+        return None
+
+    def _effective_style_guide(self, metadata: PaperMetaData) -> Optional[str]:
+        return metadata.style_guide or self._configured_venue_profile()
 
     @property
-    def router(self) -> APIRouter:
+    def router(self) -> "APIRouter":
         """Return the FastAPI router for this agent"""
+        if self._router is None:
+            self._router = self._create_router()
         return self._router
 
     @property
@@ -499,7 +498,7 @@ class MetaDataAgent(ReActAgent):
             },
         ]
 
-    def _create_router(self) -> APIRouter:
+    def _create_router(self) -> "APIRouter":
         """Create FastAPI router for this agent"""
         from .router import create_metadata_router
         return create_metadata_router(self)
@@ -562,12 +561,13 @@ class MetaDataAgent(ReActAgent):
         - **Returns**:
             - `PlanResult`: Serializable planning snapshot.
         """
+        effective_style_guide = self._effective_style_guide(metadata)
         if template_path is None:
             template_path = metadata.template_path
         if not template_path and not metadata.template_path:
             try:
                 from src.default_templates import resolve_default_template
-                resolved = resolve_default_template(metadata.style_guide)
+                resolved = resolve_default_template(effective_style_guide)
                 if resolved:
                     template_path = resolved
             except ImportError:
@@ -620,6 +620,7 @@ class MetaDataAgent(ReActAgent):
                     metadata,
                     output_dir=output_dir,
                     results_dir=self.results_dir,
+                    style_guide=effective_style_guide,
                     openrouter_api_key=openrouter_api_key,
                 )
             except Exception as e:
@@ -762,7 +763,7 @@ class MetaDataAgent(ReActAgent):
                         ref_info = {
                             "ref_id": "user_exemplar",
                             "title": metadata.title + " (user-provided exemplar)",
-                            "venue": metadata.style_guide or "",
+                            "venue": effective_style_guide or "",
                             "year": 0,
                         }
                         ea = await exemplar_analyzer.analyze(
@@ -827,7 +828,7 @@ class MetaDataAgent(ReActAgent):
                         "citation_budget_soft_cap": ps.citation_budget_soft_cap,
                         "citation_budget_export": ps.citation_budget_export,
                         "citation_budget_reserve_size": ps.citation_budget_reserve_size,
-                        "style_guide": metadata.style_guide,
+                        "style_guide": effective_style_guide,
                         "planner_landscape_max_queries": getattr(
                             ps, "planner_landscape_max_queries", 8,
                         ),
@@ -918,6 +919,7 @@ class MetaDataAgent(ReActAgent):
                                 metadata,
                                 research_context=research_context,
                                 code_context=code_context,
+                                style_guide=effective_style_guide,
                             )
                         )
                         if supplemental_figures:
@@ -928,6 +930,7 @@ class MetaDataAgent(ReActAgent):
                                 metadata,
                                 output_dir=output_dir,
                                 results_dir=self.results_dir,
+                                style_guide=effective_style_guide,
                                 openrouter_api_key=openrouter_api_key,
                             )
                             validation_errors = self._validate_file_paths(metadata)
@@ -965,7 +968,7 @@ class MetaDataAgent(ReActAgent):
 
                 paper_plan = await self._orchestrator._create_paper_plan(
                     metadata=metadata, target_pages=target_pages,
-                    style_guide=metadata.style_guide, research_context=research_context,
+                    style_guide=effective_style_guide, research_context=research_context,
                     code_context=code_context,
                     planner_review_enabled=planner_review_enabled,
                     planner_review_max_iterations=planner_review_max_iterations,
@@ -1279,6 +1282,7 @@ class MetaDataAgent(ReActAgent):
         """
         # Reconstruct state from PlanResult
         metadata = PaperMetaData(**plan_result.metadata_input)
+        effective_style_guide = self._effective_style_guide(metadata)
         ref_pool = ReferencePool.from_dict(plan_result.ref_pool_snapshot)
         template_path = plan_result.template_path
         target_pages = plan_result.target_pages
@@ -1377,6 +1381,7 @@ class MetaDataAgent(ReActAgent):
                     metadata,
                     output_dir=run_output_dir,
                     results_dir=self.results_dir,
+                    style_guide=effective_style_guide,
                     openrouter_api_key=openrouter_api_key,
                 )
 
@@ -1485,7 +1490,7 @@ class MetaDataAgent(ReActAgent):
             abstract_result = await self._generate_synthesis_section(
                 section_type="abstract", paper_title=metadata.title,
                 prior_sections=generated_sections, contributions=contributions,
-                style_guide=metadata.style_guide,
+                style_guide=effective_style_guide,
                 section_plan=paper_plan.get_section("abstract") if paper_plan else None,
                 prompt_traces=prompt_traces, memory=memory,
                 template_guide=template_guide,
@@ -1507,7 +1512,7 @@ class MetaDataAgent(ReActAgent):
                 conclusion_result = await self._generate_synthesis_section(
                     section_type="conclusion", paper_title=metadata.title,
                     prior_sections=generated_sections, contributions=contributions,
-                    style_guide=metadata.style_guide,
+                    style_guide=effective_style_guide,
                     section_plan=paper_plan.get_section("conclusion") if paper_plan else None,
                     prompt_traces=prompt_traces, memory=memory,
                     template_guide=template_guide,
@@ -2036,7 +2041,7 @@ class MetaDataAgent(ReActAgent):
                 paper_title=metadata.title,
                 prior_sections=prior,
                 contributions=contributions,
-                style_guide=metadata.style_guide,
+                style_guide=self._effective_style_guide(metadata),
             )
         else:
             contributions = []
@@ -2090,6 +2095,7 @@ class MetaDataAgent(ReActAgent):
                 format_research_context_for_prompt_fn=self._format_research_context_for_prompt,
                 get_active_skills_fn=self._get_active_skills,
                 generate_section_decomposed_fn=self._generate_section_decomposed,
+                effective_style_guide=self._effective_style_guide(metadata),
             )
         except Exception as e:
             return SectionResult(
@@ -2146,6 +2152,7 @@ class MetaDataAgent(ReActAgent):
                 format_research_context_for_prompt_fn=self._format_research_context_for_prompt,
                 get_active_skills_fn=self._get_active_skills,
                 generate_section_decomposed_fn=self._generate_section_decomposed,
+                effective_style_guide=self._effective_style_guide(metadata),
             )
         except Exception as e:
             return SectionResult(

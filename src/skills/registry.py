@@ -91,13 +91,10 @@ class SkillRegistry:
         results: List[WritingSkill] = []
 
         for skill in self._skills.values():
-            # Filter by active_names if specified
-            if active_names and "*" not in active_names:
-                if skill.name not in active_names:
-                    continue
-
             # Include writing_constraint skills that match section
             if skill.type == "writing_constraint":
+                if active_names and "*" not in active_names and skill.name not in active_names:
+                    continue
                 if "*" in skill.target_sections or section_type in skill.target_sections:
                     results.append(skill)
 
@@ -133,7 +130,6 @@ class SkillRegistry:
         - **Returns**:
             - `WritingSkill` or None
         """
-        venue_lower = venue.lower()
         for skill in self._skills.values():
             if skill.type == "venue_profile":
                 if self._venue_matches(skill_name=skill.name, venue=venue):
@@ -191,3 +187,6 @@ class SkillRegistry:
 
     def __contains__(self, name: str) -> bool:
         return name in self._skills
+
+    def __iter__(self):
+        return iter(self._skills.values())

@@ -8,5 +8,19 @@ Skills System for EasyPaper
 from .models import WritingSkill
 from .loader import SkillLoader
 from .registry import SkillRegistry
+from .bootstrap import (
+    SkillLoadReport,
+    bootstrap_skill_registry,
+    bootstrap_skill_registry_for_config,
+    format_skill_load_report,
+)
 
-__all__ = ["WritingSkill", "SkillLoader", "SkillRegistry"]
+__all__ = [
+    "WritingSkill",
+    "SkillLoader",
+    "SkillRegistry",
+    "SkillLoadReport",
+    "bootstrap_skill_registry",
+    "bootstrap_skill_registry_for_config",
+    "format_skill_load_report",
+]

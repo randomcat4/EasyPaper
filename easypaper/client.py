@@ -28,7 +28,8 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Optional
 
 from src.config.loader import load_config
-from src.config.schema import AppConfig, SkillsConfig
+from src.config.schema import AppConfig
+from src.skills.bootstrap import bootstrap_skill_registry_for_config, format_skill_load_report
 from src.agents import initialize_agents
 from src.agents.shared.docling_service import DoclingService
 from src.agents.shared.docling_analyzer import DoclingPaperResult
@@ -281,24 +282,15 @@ class EasyPaper:
         - **Returns**:
             - `Dict[str, BaseAgent]`: Agent name -> instance mapping.
         """
-        skill_registry = None
-        skills_config = config.skills or SkillsConfig(enabled=False)
-        if skills_config.enabled:
-            try:
-                from src.skills.loader import SkillLoader
-                from src.skills.registry import SkillRegistry
-                skill_registry = SkillRegistry()
-                loader = SkillLoader()
-                for skill in loader.load_directory(Path(skills_config.skills_dir)):
-                    skill_registry.register(skill)
-                logger.info("Skills: loaded %d skills", len(skill_registry))
-            except Exception:
-                logger.warning("Skills loading failed; continuing without skills")
-                skill_registry = None
+        skill_registry, skills_config, skill_report = bootstrap_skill_registry_for_config(
+            config.skills
+        )
+        logger.info("Skills: %s", format_skill_load_report(skill_report))
 
         agents = initialize_agents(
             config.agents,
             skill_registry=skill_registry,
+            skills_config=skills_config if skill_registry is not None else None,
             global_tools_config=config.tools,
             vlm_service_config=config.vlm_service,
         )

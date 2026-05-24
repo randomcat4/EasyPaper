@@ -6,12 +6,13 @@ import asyncio
 import operator
 from pathlib import Path
 import json
-from typing import List, Dict, Any
-from fastapi import APIRouter
+from typing import TYPE_CHECKING, List, Dict, Any
 from ...config.schema import ModelConfig
 from ..base import BaseAgent
-from .router import create_parse_router
 from .parse_helpers import extract_bytes_text, extract_pdf_text
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
 
 
 UNDERSTAND_PROMPT = """You are a helpful assistant that helps to understand paper.
@@ -146,8 +147,9 @@ class ParseAgent(BaseAgent):
         return "Research paper understanding and parsing agent"
 
     @property
-    def router(self) -> APIRouter:
+    def router(self) -> "APIRouter":
         """Return the FastAPI router for this agent"""
+        from .router import create_parse_router
         return create_parse_router(self)
 
     @property

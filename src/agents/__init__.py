@@ -10,7 +10,7 @@ from .reviewer_agent import ReviewerAgent
 from .planner_agent import PlannerAgent
 from .vlm_review_agent import VLMReviewAgent
 from .shared.vlm_service import VLMService
-from src.config.schema import AgentConfig, VLMServiceConfig
+from src.config.schema import AgentConfig, SkillsConfig, VLMServiceConfig
 
 if TYPE_CHECKING:
     from ..skills.registry import SkillRegistry
@@ -30,6 +30,7 @@ AGENT_DICT = {
 def initialize_agents(
     agents: list[AgentConfig],
     skill_registry: Optional["SkillRegistry"] = None,
+    skills_config: Optional[SkillsConfig] = None,
     global_tools_config=None,
     vlm_service_config: Optional[VLMServiceConfig] = None,
 ) -> dict[str, BaseAgent]:
@@ -40,6 +41,8 @@ def initialize_agents(
         - `agents` (list[AgentConfig]): Agent configuration list
         - `skill_registry` (SkillRegistry, optional): Global skill registry
           passed to ReviewerAgent and MetaDataAgent
+        - `skills_config` (SkillsConfig, optional): Runtime skills settings
+          for active skill filtering and venue-profile defaults.
         - `global_tools_config` (ToolsConfig, optional): Global tools config
           from AppConfig.tools, used as default for ReAct-enabled agents
         - `vlm_service_config` (VLMServiceConfig, optional): Shared VLM service
@@ -90,6 +93,8 @@ def initialize_agents(
             # Attach skill_registry to MetaDataAgent after construction
             if agent_config.name == "metadata" and skill_registry is not None:
                 agent_instance._skill_registry = skill_registry
+            if agent_config.name == "metadata" and skills_config is not None:
+                agent_instance._skills_config = skills_config
 
             agent_dict[agent_instance.name] = agent_instance
         else:

@@ -15,11 +15,9 @@ import zipfile
 import tempfile
 import os
 import re
-from typing import List, Dict, Any
-from fastapi import APIRouter
+from typing import TYPE_CHECKING, List, Dict, Any
 from ...config.schema import ModelConfig
 from ..base import BaseAgent
-from .router import create_template_router
 from .models import TemplateInfo
 from .template_helpers import (
     clean_json_content,
@@ -27,6 +25,9 @@ from .template_helpers import (
     find_main_tex_path,
     parse_template_rules,
 )
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
 
 
 TEMPLATE_ANALYSIS_PROMPT = """You are a LaTeX template analysis expert.
@@ -301,8 +302,9 @@ class TemplateParserAgent(BaseAgent):
         return "Parses LaTeX template packages to extract format rules and structure"
 
     @property
-    def router(self) -> APIRouter:
+    def router(self) -> "APIRouter":
         """Return the FastAPI router for this agent"""
+        from .router import create_template_router
         return create_template_router(self)
 
     @property

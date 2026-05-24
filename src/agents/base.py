@@ -1,6 +1,8 @@
 from abc import ABC, abstractmethod
-from typing import List, Dict, Any
-from fastapi import APIRouter
+from typing import TYPE_CHECKING, List, Dict, Any
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
 
 
 class BaseAgent(ABC):
@@ -20,7 +22,7 @@ class BaseAgent(ABC):
 
     @property
     @abstractmethod
-    def router(self) -> APIRouter:
+    def router(self) -> "APIRouter":
         """Return the FastAPI router for this agent"""
         pass
 

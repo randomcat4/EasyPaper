@@ -66,5 +66,5 @@ revision_guidance: |
 
 anti_patterns:
   - "\\hline"
-  - "\"...\"" 
+  - "\"...\""
   - "\\cite{"

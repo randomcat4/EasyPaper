@@ -6,8 +6,10 @@ Run the EasyPaper end-to-end paper generation workflow with guided setup and met
 
 1. Check whether EasyPaper is usable:
    - `.easypaper-env` exists, or `python -c "import easypaper"` succeeds
+   - A usable EasyPaper config exists at a user-provided path, `AGENT_CONFIG_PATH`,
+     `./easypaper_config.yaml`, `./configs/openrouter.yaml`, or `./configs/example.yaml`
    - `pdflatex` is available when the user wants PDF output
-2. If not ready, use the `easypaper-setup-environment` skill to create an isolated environment, install EasyPaper, and guide LaTeX setup.
+2. If not ready, use the `easypaper-setup-environment` skill to create an isolated environment, install EasyPaper, create/validate configuration from the synchronized template, and guide LaTeX setup.
 
 ### Phase 2: Choose metadata source
 
@@ -40,7 +42,7 @@ import json
 from pathlib import Path
 from easypaper import EasyPaper, PaperGenerationRequest
 
-config_path = Path("configs/openrouter.yaml").resolve()
+config_path = Path("easypaper_config.yaml").resolve()
 request = PaperGenerationRequest.model_validate(
     json.loads(Path("metadata.json").read_text(encoding="utf-8"))
 )

@@ -430,6 +430,73 @@ class TestDecideSectionStructure:
         assert "reasoning" in result
 
     @pytest.mark.asyncio
+    async def test_intro_like_step4_prompt_forbids_subsections(self, planner):
+        """Introduction-like sections should be planned as continuous prose."""
+        captured_prompts = []
+        section = SectionPlan(
+            section_type="intro",
+            section_title="Introduction",
+            mission="Motivate the problem and present contributions.",
+            key_content=["background", "gap", "approach", "contributions"],
+        )
+
+        async def mock_llm(system, user, label, **kwargs):
+            captured_prompts.append(user)
+            return {
+                "needs_subsections": False,
+                "reasoning": "Introduction must remain continuous prose.",
+            }
+
+        planner._llm_json_call = mock_llm
+
+        await planner._decide_section_structure(
+            section=section,
+            paper_type="empirical",
+            contributions=["C1"],
+            venue="ICML 2025",
+            word_budget=900,
+            prior_sections_summary="",
+        )
+
+        prompt = captured_prompts[0]
+        assert "INTRODUCTION STRUCTURE POLICY" in prompt
+        assert 'Set "needs_subsections": false' in prompt
+        assert "continuous narrative prose" in prompt
+        assert "not as subsection headings" in prompt
+
+    @pytest.mark.asyncio
+    async def test_opening_background_alias_gets_intro_subsection_policy(self, planner):
+        """Opening aliases with Introduction semantics should get the same policy."""
+        captured_prompts = []
+        section = SectionPlan(
+            section_type="background",
+            section_title="Background and Motivation",
+            mission="Open the paper by motivating the problem.",
+            key_content=["context", "motivation", "gap"],
+            order=1,
+        )
+
+        async def mock_llm(system, user, label, **kwargs):
+            captured_prompts.append(user)
+            return {
+                "needs_subsections": False,
+                "reasoning": "Opening background should remain prose.",
+            }
+
+        planner._llm_json_call = mock_llm
+
+        await planner._decide_section_structure(
+            section=section,
+            paper_type="empirical",
+            contributions=["C1"],
+            venue="ICML 2025",
+            word_budget=900,
+            prior_sections_summary="",
+        )
+
+        assert "INTRODUCTION STRUCTURE POLICY" in captured_prompts[0]
+
+    @pytest.mark.asyncio
     async def test_complex_section_with_subsections(self, planner):
         """Section with complex mission and many key_content => subsections."""
         section = SectionPlan(
@@ -983,8 +1050,8 @@ class TestCreatePlanIntegration:
         assert not any("step3" in l for l in call_labels)
 
     @pytest.mark.asyncio
-    async def test_old_step3_prompt_not_used(self, planner):
-        """The old STEP3_SECTION_USER prompt should NOT be used anymore."""
+    async def test_old_section_planning_prompt_not_used(self, planner):
+        """The old monolithic per-section planning prompt should not be used."""
         captured_prompts = []
 
         async def mock_llm(system, user, label, **kwargs):

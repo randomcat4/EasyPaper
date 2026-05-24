@@ -1,14 +1,12 @@
 # app/main.py
-from pathlib import Path
 from fastapi import FastAPI
 from contextlib import asynccontextmanager
 import logging
 from typing import Tuple, Set
 from .agents.shared.llm_client import LLMClient
 from .config import load_config
-from .config.schema import SkillsConfig
 from .agents import initialize_agents, register_agent_routers
-from .skills.loader import SkillLoader
+from .skills.bootstrap import bootstrap_skill_registry_for_config, format_skill_load_report
 from .skills.registry import SkillRegistry
 
 logger = logging.getLogger("uvicorn.error")
@@ -111,14 +109,10 @@ async def lifespan(app: FastAPI):
     await _validate_llm_and_vlm_connections(config)
 
     # --- Skills system initialization ---
-    skill_registry = SkillRegistry()
-    skills_config = config.skills or SkillsConfig()
-    if skills_config.enabled:
-        loader = SkillLoader()
-        skills = loader.load_directory(Path(skills_config.skills_dir))
-        for skill in skills:
-            skill_registry.register(skill)
-        print(f"   Skills system: {len(skill_registry)} skills loaded from {skills_config.skills_dir}")
+    skill_registry, skills_config, skill_report = bootstrap_skill_registry_for_config(config.skills)
+    if skill_registry is None:
+        skill_registry = SkillRegistry()
+    print(f"   Skills system: {format_skill_load_report(skill_report)}")
     app.state.skill_registry = skill_registry
 
     # Initialize agents (pass skill_registry for ReviewerAgent / MetaDataAgent,
@@ -126,6 +120,7 @@ async def lifespan(app: FastAPI):
     app.state.agents = initialize_agents(
         config.agents,
         skill_registry=skill_registry,
+        skills_config=skills_config if skill_report.enabled and len(skill_registry) > 0 else None,
         global_tools_config=config.tools,
         vlm_service_config=config.vlm_service,
     )

@@ -27,6 +27,29 @@ STEP5B_SYSTEM = (
 )
 
 
+def _is_intro_like_section(section: SectionPlan) -> bool:
+    section_type = str(getattr(section, "section_type", "") or "").strip().lower()
+    section_title = str(getattr(section, "section_title", "") or "").strip().lower()
+    type_base = section_type.split("_", 1)[0]
+    order = getattr(section, "order", None)
+    opening_alias_title = section_title in {
+        "background",
+        "motivation",
+        "overview",
+        "background and motivation",
+        "motivation and background",
+        "problem motivation",
+        "problem and motivation",
+    }
+    return (
+        section_type in {"introduction", "intro"}
+        or type_base in {"introduction", "intro"}
+        or section_title in {"introduction", "intro"}
+        or "introduction" in section_title
+        or (order in {0, 1, None} and opening_alias_title)
+    )
+
+
 def parse_paragraph_plans(raw_paragraphs: List[Dict[str, Any]]) -> List[ParagraphPlan]:
     paragraphs = []
     for raw in raw_paragraphs:
@@ -67,6 +90,15 @@ async def decide_section_structure(
 ) -> Dict[str, Any]:
     figures_str = ", ".join(f.figure_id for f in section.figures) if section.figures else "None"
     tables_str = ", ".join(t.table_id for t in section.tables) if section.tables else "None"
+    intro_policy = ""
+    if _is_intro_like_section(section):
+        intro_policy = """
+INTRODUCTION STRUCTURE POLICY:
+- Treat Introduction and intro-like opening sections as continuous narrative prose.
+- Set "needs_subsections": false for this section.
+- Do NOT create subsection groups for Introduction/Intro-style sections.
+- Cover context, gap, approach, and contributions as cohesive paragraphs, not as subsection headings.
+"""
 
     prompt = f"""Decide whether this section needs subsections:
 
@@ -80,6 +112,7 @@ async def decide_section_structure(
 **Assigned figures**: {figures_str}
 **Assigned tables**: {tables_str}
 **Prior sections structure**: {prior_sections_summary or "None (this is the first body section)"}
+{intro_policy}
 
 Output JSON:
 {{
@@ -120,7 +153,8 @@ async def plan_flat_paragraphs(
 
     is_ai_venue = any(v in venue.upper() for v in ["CVPR", "NEURIPS", "ICML", "ICLR", "AAAI", "NeurIPS"])
     narrative_guidance = ""
-    if is_ai_venue and section.section_type == "introduction":
+    is_intro_like = _is_intro_like_section(section)
+    if is_ai_venue and is_intro_like:
         narrative_guidance = """
 VENUE-SPECIFIC STRUCTURE (AI-targeted venue):
 Introduction MUST follow this 4-paragraph narrative arc:
@@ -129,6 +163,7 @@ Introduction MUST follow this 4-paragraph narrative arc:
 3. Our Approach (evidence role): Introduce your method/solution.
 4. Contribution summary or roadmap (conclusion role): summarize what the paper
    adds and connect to the remaining sections.
+Do NOT plan subsections for this section; keep the arc as continuous prose paragraphs.
 """
     elif is_ai_venue:
         narrative_guidance = """

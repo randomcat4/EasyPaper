@@ -18,12 +18,10 @@ import zipfile
 import httpx
 import logging
 from pathlib import Path
-from typing import List, Dict, Any, Set
-from fastapi import APIRouter
+from typing import TYPE_CHECKING, List, Dict, Any, Set
 from jinja2 import Template
 from ...config.schema import ModelConfig
 from ..base import BaseAgent
-from .router import create_typesetter_router
 from .models import ResourceInfo, BibEntry, CompilationResult, TemplateConfig, TemplateStructureProfile
 from ..shared.tex_path_bootstrap import ensure_tex_bin_on_path
 from .typesetter_helpers import (
@@ -36,6 +34,9 @@ from .typesetter_helpers import (
     rewrite_includegraphics_targets,
     strip_graphics_extension,
 )
+
+if TYPE_CHECKING:
+    from fastapi import APIRouter
 from .typesetter_sections import (
     apply_citation_style,
     normalize_abstract,
@@ -1212,8 +1213,9 @@ class TypesetterAgent(BaseAgent):
         return "Handles resource fetching, template injection, and LaTeX compilation with self-healing"
 
     @property
-    def router(self) -> APIRouter:
+    def router(self) -> "APIRouter":
         """Return the FastAPI router for this agent"""
+        from .router import create_typesetter_router
         return create_typesetter_router(self)
 
     @property
