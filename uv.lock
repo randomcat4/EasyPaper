@@ -524,7 +524,7 @@ wheels = [
 
 [[package]]
 name = "easypaper"
-version = "0.2.3"
+version = "0.2.4"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },
