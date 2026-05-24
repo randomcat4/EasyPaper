@@ -114,6 +114,25 @@ class TestSynthesisPrompt:
         )
         assert "Exemplar" not in prompt
 
+    def test_abstract_requires_single_paragraph(self):
+        prompt = compile_synthesis_prompt(
+            section_type="abstract",
+            paper_title="Test",
+            prior_sections={"introduction": "intro text"},
+        )
+        assert "Write as exactly ONE PARAGRAPH" in prompt
+        assert "Write exactly ONE paragraph" in prompt
+        assert "paragraph breaks" in prompt
+
+    def test_conclusion_requires_single_paragraph(self):
+        prompt = compile_synthesis_prompt(
+            section_type="conclusion",
+            paper_title="Test",
+            prior_sections={"introduction": "intro text"},
+        )
+        assert "Write as a SINGLE PARAGRAPH" in prompt
+        assert "Write exactly ONE paragraph" in prompt
+
     def test_guidance_injected(self):
         prompt = compile_synthesis_prompt(
             section_type="abstract",

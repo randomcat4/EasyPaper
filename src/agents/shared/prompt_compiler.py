@@ -1404,15 +1404,17 @@ Synthesize a concise abstract (150-250 words) from the following paper sections.
 
 ## Hard Constraints (Highest Priority)
 - If any instruction conflicts with this block, follow this block.
+- Write as exactly ONE PARAGRAPH — do NOT insert blank lines, bullet lists, numbered lists, or paragraph breaks.
 - Do NOT include any citations (\\cite{{...}}) in the abstract.
 - Do NOT include any cross-references: NO \\ref{{...}}, NO Figure~\\ref{{...}},
   NO Table~\\ref{{...}}, NO Section~\\ref{{...}}. The abstract must be fully
   self-contained — a reader should understand it without seeing any figures,
   tables, or section numbers.
-- Keep the abstract self-contained and concise.
+- Keep the abstract self-contained, concise, and continuous.
 
 ## Output Requirements
 - Generate ONLY the abstract text
+- Write exactly ONE paragraph
 - Do NOT include \\begin{abstract} or any LaTeX commands
 - Do NOT include any citations (\\cite{...}) — abstracts must be self-contained
 - Do NOT reference any figures, tables, or sections by number or label

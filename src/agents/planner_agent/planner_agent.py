@@ -1369,7 +1369,8 @@ class PlannerAgent(BaseAgent):
         - **Description**:
           - Step 1: Structure decision (paper_type, sections, contributions)
           - Step 2: Citation strategy (total target + per-section allocation)
-          - Step 3: Per-section paragraph planning
+          - Step 3: Figure/table assignment and initial section shells
+          - Step 4/5: Per-section structure and paragraph planning
           - Each step produces a small, simple JSON output that is easy for
             the LLM to generate correctly, reducing parse failures.
 
