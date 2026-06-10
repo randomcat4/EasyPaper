@@ -8,8 +8,10 @@ Planner Agent Models
     - PaperPlan: Complete planning output
 """
 from pydantic import BaseModel, Field
-from typing import Dict, List, Optional, Any, Literal
+from typing import Dict, List, Optional, Any, Literal, Union
 from enum import Enum
+
+from ...models.document_spec import GenerationConstraints
 
 
 class PaperType(str, Enum):
@@ -529,6 +531,8 @@ class PlanRequest(BaseModel):
     tables: List[TableInfo] = Field(default_factory=list)
     target_pages: Optional[int] = None
     style_guide: Optional[str] = None
+    content_brief: Dict[str, str] = Field(default_factory=dict)
+    constraints: Optional[Union[GenerationConstraints, Dict[str, Any]]] = None
 
 
 class PlanResult(BaseModel):
