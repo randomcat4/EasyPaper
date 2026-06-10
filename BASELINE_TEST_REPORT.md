@@ -50,6 +50,7 @@ pytest tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py
 pytest tests/test_table_direct_injection.py tests/test_figure_path_and_conclusion.py tests/test_table_visual_preview.py tests/test_smart_caption_writer.py tests/test_metadata_router_contracts.py tests/test_metadata_econ_fields.py tests/test_document_input_econ_constraints.py -q
 pytest tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py -q
 pytest tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py tests/test_manifest_to_figure_specs.py tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py -q
+pytest tests/test_document_input_econ_constraints.py tests/test_orchestrator_passes_econ_constraints.py tests/test_planner_required_sections.py tests/test_econ_section_generation_content_brief.py tests/test_assembly_order_econ.py tests/test_no_autonomous_result_figures.py -q
 python scripts/run_econ_paper.py examples/econ/aer_minimal_request.yaml --out outputs/aer_minimal_mock --mock-llm --no-pdf
 pytest -m "not live_llm and not latex and not slow" -q
 ```
@@ -81,6 +82,12 @@ pytest -m "not live_llm and not latex and not slow" -q
 - `tests/test_table_direct_injection.py tests/test_figure_path_and_conclusion.py tests/test_table_visual_preview.py tests/test_smart_caption_writer.py tests/test_metadata_router_contracts.py tests/test_metadata_econ_fields.py tests/test_document_input_econ_constraints.py`: `136 passed, 2 deselected`
 - `tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py`: `7 passed`
 - `tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py tests/test_manifest_to_figure_specs.py tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py`: `19 passed`
+- Core econ invariant suite (`test_document_input_econ_constraints.py`,
+  `test_orchestrator_passes_econ_constraints.py`,
+  `test_planner_required_sections.py`,
+  `test_econ_section_generation_content_brief.py`,
+  `test_assembly_order_econ.py`, `test_no_autonomous_result_figures.py`):
+  `24 passed`
 - Mock runner smoke wrote `outputs/aer_minimal_mock/main.tex` plus
   `events.jsonl`, `request.normalized.json`, `manifest.normalized.json`,
   `config.redacted.yaml`, and `runner.summary.json`.
@@ -170,3 +177,10 @@ The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
   no-LLM execution.
 - Added `CODEX_TASKS.md` with common commands and construction rules.
 - Added `outputs/` to `.gitignore` for generated local runner artifacts.
+
+## P7 Test and CI Checks Applied
+
+- Confirmed all Phase 7 econ/finance test files exist.
+- Added the core econ invariant suite command to `CODEX_TASKS.md`.
+- Core econ invariant suite passes locally.
+- Fast suite remains at the recorded baseline failure set only.

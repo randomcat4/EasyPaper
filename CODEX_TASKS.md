@@ -12,6 +12,19 @@ python -m pytest tests/test_artifact_manifest_v1.py -q
 python -m pytest tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py -q
 ```
 
+## Core Econ Invariant Suite
+
+```powershell
+python -m pytest `
+  tests/test_document_input_econ_constraints.py `
+  tests/test_orchestrator_passes_econ_constraints.py `
+  tests/test_planner_required_sections.py `
+  tests/test_econ_section_generation_content_brief.py `
+  tests/test_assembly_order_econ.py `
+  tests/test_no_autonomous_result_figures.py `
+  -q
+```
+
 ## Standalone Econ Runner
 
 Mock run, no LLM request:
