@@ -174,6 +174,10 @@ class PaperMetaData(BaseModel):
         - `template_path` (str, optional): Path to .zip template file
         - `style_guide` (str, optional): Writing style guide (e.g., "ICML", "NeurIPS")
         - `target_pages` (int, optional): Target page count (uses venue default if not set)
+        - `empirical_strategy` (str, optional): Econ/finance identification or empirical design
+        - `results` (str, optional): Econ/finance main findings
+        - `robustness` (str, optional): Econ/finance robustness checks
+        - `venue` (str, optional): Target journal or venue identifier
         - `figures` (List[FigureSpec], optional): Figure specifications
         - `tables` (List[TableSpec], optional): Table specifications
         - `code_repository` (CodeRepositorySpec, optional): External project code/docs source
@@ -189,6 +193,16 @@ class PaperMetaData(BaseModel):
     template_path: Optional[str] = None  # Path to .zip template file
     style_guide: Optional[str] = None    # Writing style (can be extracted from template)
     target_pages: Optional[int] = None   # Target page count (overrides venue default)
+    venue: Optional[str] = None          # Target journal/venue identifier
+
+    # Economics and finance content fields (optional, legacy fields remain supported)
+    empirical_strategy: Optional[str] = None
+    results: Optional[str] = None
+    robustness: Optional[str] = None
+    institutional_background: Optional[str] = None
+    theory_or_model: Optional[str] = None
+    mechanisms: Optional[str] = None
+    heterogeneity: Optional[str] = None
 
     # Figures and tables (optional)
     figures: List[FigureSpec] = Field(default_factory=list)  # Optional figures
