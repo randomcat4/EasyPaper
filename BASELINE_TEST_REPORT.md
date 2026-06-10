@@ -30,6 +30,7 @@ pytest tests/test_parse_agent.py -q
 pytest tests/test_table_visual_preview.py -q
 pytest tests/test_core_ref_analyzer.py tests/test_table_converter_enhanced.py::TestEndToEndPipeline -q
 pytest tests/test_minimal_econ_finance_fixtures.py -q
+pytest tests/test_econ_venue_configs.py -q
 pytest -m "not live_llm and not latex and not slow" -q
 ```
 
@@ -40,6 +41,7 @@ pytest -m "not live_llm and not latex and not slow" -q
 - `tests/test_table_visual_preview.py`: `10 passed, 2 deselected`
 - `tests/test_core_ref_analyzer.py tests/test_table_converter_enhanced.py::TestEndToEndPipeline`: `14 passed`
 - `tests/test_minimal_econ_finance_fixtures.py`: `3 passed`
+- `tests/test_econ_venue_configs.py`: `4 passed`
 - Full fast suite now runs to completion without collection errors.
 
 ## Full Fast Suite Baseline
@@ -53,7 +55,7 @@ pytest -m "not live_llm and not latex and not slow" -q
 Result:
 
 ```text
-6 failed, 682 passed, 6 skipped, 4 deselected
+6 failed, 686 passed, 6 skipped, 4 deselected
 ```
 
 The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
