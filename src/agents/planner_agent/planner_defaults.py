@@ -111,6 +111,55 @@ ECON_FINANCE_SECTION_DEFAULTS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+ECON_FINANCE_SECTION_PARAGRAPH_SKELETONS: Dict[str, List[str]] = {
+    "introduction": [
+        "Motivate the economics or finance question and its stakes.",
+        "Summarize the empirical setting, variation, and main findings.",
+        "State the paper's contribution relative to the target literature.",
+    ],
+    "data": [
+        "Describe the data sources, sample construction, and unit of observation.",
+        "Define the key outcome, treatment, and control variables.",
+        "Report coverage, summary statistics, and measurement limitations.",
+    ],
+    "empirical_strategy": [
+        "Identification design and estimating equation.",
+        "Treatment/control construction and identifying assumptions.",
+        "Standard errors, fixed effects, and threats to identification.",
+    ],
+    "results": [
+        "Present the main estimates and economic magnitudes.",
+        "Interpret coefficient patterns against the paper's hypotheses.",
+        "Connect figures and tables to the central causal or descriptive claims.",
+    ],
+    "robustness": [
+        "Probe alternative specifications and sample definitions.",
+        "Report placebo, falsification, or sensitivity checks.",
+        "Summarize which findings are stable and where uncertainty remains.",
+    ],
+    "conclusion": [
+        "Synthesize the main findings and their contribution.",
+        "Discuss implications for theory, policy, or financial practice.",
+        "Close with limitations and high-value future work.",
+    ],
+    "institutional_background": [
+        "Explain the institutional setting needed to understand the variation.",
+        "Identify rules, actors, or market features that shape interpretation.",
+    ],
+    "theory_or_model": [
+        "Lay out the conceptual mechanism or model primitives.",
+        "Derive the predictions that guide the empirical analysis.",
+    ],
+    "mechanisms": [
+        "Test channels that connect the treatment to the main outcome.",
+        "Compare mechanism evidence with the paper's theoretical predictions.",
+    ],
+    "heterogeneity": [
+        "Estimate effects across economically meaningful subgroups.",
+        "Interpret heterogeneity in light of the proposed mechanism.",
+    ],
+}
+
 
 def extract_reference_keys(references: List[str]) -> List[str]:
     keys = []

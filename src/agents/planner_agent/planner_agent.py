@@ -121,6 +121,7 @@ from .planner_discovery import (
 from .planner_query_policy import build_seed_queries
 from .planner_sections import (
     decide_section_structure,
+    enforce_required_sections,
     enforce_section_structure_contracts,
     normalize_constraints_required_sections,
     parse_paragraph_plans,
@@ -1783,6 +1784,7 @@ class PlannerAgent(BaseAgent):
             figure_provenance=figure_provenance,
             fact_lock=build_canonical_fact_lock(paper_plan, request),
         )
+        paper_plan = enforce_required_sections(paper_plan, required_sections)
         self._last_plan_review_summary = review_summary
         self._last_plan = paper_plan
         return paper_plan

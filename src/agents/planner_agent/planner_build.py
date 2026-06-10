@@ -18,6 +18,10 @@ from .models import (
     estimate_target_paragraphs,
 )
 from .planner_defaults import get_section_title
+from .planner_sections import (
+    enforce_required_sections,
+    normalize_constraints_required_sections,
+)
 from .planner_utils import normalize_code_focus, normalize_section_type_name
 
 
@@ -431,6 +435,10 @@ async def build_paper_plan(
         abstract_focus=plan_data.get("abstract_focus", ""),
         citation_strategy=citation_strategy,
     )
+    required_sections = normalize_constraints_required_sections(
+        getattr(request, "constraints", None)
+    )
+    paper_plan = enforce_required_sections(paper_plan, required_sections)
 
     await assign_figure_table_definitions_fn(paper_plan, request, figure_analyses, table_analyses)
     return paper_plan

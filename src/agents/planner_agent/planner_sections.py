@@ -7,7 +7,17 @@ import json
 import re
 from typing import Any, Dict, List
 
-from .models import ParagraphPlan, ParagraphPresentation, SectionPlan, SubSectionPlan
+from .models import (
+    PaperPlan,
+    ParagraphPlan,
+    ParagraphPresentation,
+    SectionPlan,
+    SubSectionPlan,
+)
+from .planner_defaults import (
+    ECON_FINANCE_SECTION_DEFAULTS,
+    ECON_FINANCE_SECTION_PARAGRAPH_SKELETONS,
+)
 
 STEP4_STRUCTURE_SYSTEM = (
     "You are an expert academic paper planner. "
@@ -98,6 +108,90 @@ def normalize_constraints_required_sections(constraints: Any) -> List[str]:
     if hasattr(constraints, "required_sections"):
         constraints.required_sections = normalized
     return normalized
+
+
+def _required_section_base(section_type: str) -> str:
+    section_type = re.sub(r"_\d+$", "", str(section_type or "").strip().lower())
+    return normalize_required_section_name(section_type)
+
+
+def _new_required_section(section_id: str) -> SectionPlan:
+    defaults = dict(ECON_FINANCE_SECTION_DEFAULTS.get(section_id, {}))
+    title = defaults.get("title") or section_id.replace("_", " ").title()
+    skeleton = ECON_FINANCE_SECTION_PARAGRAPH_SKELETONS.get(section_id) or [
+        f"Develop the {title} section for the target venue.",
+        f"Connect {title} to the paper's main contribution.",
+    ]
+    paragraphs = [
+        ParagraphPlan(
+            key_point=key_point,
+            approx_sentences=4,
+            role="topic" if idx == 0 else "evidence",
+        )
+        for idx, key_point in enumerate(skeleton[:4])
+    ]
+
+    return SectionPlan(
+        section_type=section_id,
+        section_title=title,
+        mission=f"Cover the {title} material required by the target venue.",
+        key_content=list(skeleton[:4]),
+        paragraphs=paragraphs,
+        content_sources=list(defaults.get("content_sources", [])),
+        depends_on=list(defaults.get("dependencies", [])),
+    )
+
+
+def enforce_required_sections(
+    plan: PaperPlan,
+    required_sections: List[str],
+) -> PaperPlan:
+    """Ensure a paper plan contains required venue sections in canonical order."""
+    required = normalize_required_section_names(required_sections)
+    if not required:
+        return plan
+
+    sections = list(getattr(plan, "sections", []) or [])
+    existing_by_required: Dict[str, SectionPlan] = {}
+    used_indices: set[int] = set()
+    abstract: SectionPlan | None = None
+
+    for idx, section in enumerate(sections):
+        base = _required_section_base(section.section_type)
+        if base == "abstract" and abstract is None:
+            abstract = section
+            used_indices.add(idx)
+            continue
+        if base in required and base not in existing_by_required:
+            section.section_type = base
+            if not section.section_title:
+                section.section_title = (
+                    ECON_FINANCE_SECTION_DEFAULTS.get(base, {}).get("title")
+                    or base.replace("_", " ").title()
+                )
+            existing_by_required[base] = section
+            used_indices.add(idx)
+
+    ordered: List[SectionPlan] = []
+    if abstract is not None:
+        ordered.append(abstract)
+
+    for section_id in required:
+        ordered.append(existing_by_required.get(section_id) or _new_required_section(section_id))
+
+    required_set = set(required)
+    for idx, section in enumerate(sections):
+        if idx in used_indices:
+            continue
+        base = _required_section_base(section.section_type)
+        if base in required_set or base == "abstract":
+            continue
+        ordered.append(section)
+
+    for order, section in enumerate(ordered):
+        section.order = order
+    plan.sections = ordered
+    return plan
 
 
 def _is_intro_like_section(section: SectionPlan) -> bool:
