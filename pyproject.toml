@@ -43,11 +43,17 @@ images = [
 ]
 
 [tool.pytest.ini_options]
+addopts = "-m 'not live_llm and not latex and not slow'"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["."]
 markers = [
-    "integration: marks tests that need network or real services",
+    "unit: pure unit tests",
+    "mock: tests using fake clients or mocked services",
+    "integration: local integration tests without live LLM",
+    "live_llm: requires real external model/provider credentials",
+    "latex: requires local LaTeX/pdflatex installation",
+    "slow: slow tests",
 ]
 
 [build-system]

@@ -9,7 +9,10 @@ from __future__ import annotations
 import os
 import sys
 
+import pytest
 from openai import OpenAI
+
+pytestmark = pytest.mark.live_llm
 
 
 def main() -> None:

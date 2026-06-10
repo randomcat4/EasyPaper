@@ -90,6 +90,7 @@ def test_read_table_content_falls_back_to_inline_when_file_missing(tmp_path):
     assert content == sample["content"]
 
 
+@pytest.mark.latex
 @pytest.mark.asyncio
 async def test_planner_table_vlm_uses_preview_pdf_for_real_metadata_tables():
     """
@@ -430,6 +431,7 @@ def test_compile_section_table_preview_documents_reports_section_artifacts(monke
     assert result["warnings"] == ["section preview warning"]
 
 
+@pytest.mark.latex
 @pytest.mark.skipif(shutil.which("pdflatex") is None, reason="pdflatex is not installed")
 def test_compile_table_preview_from_meta_single_table(tmp_path):
     """

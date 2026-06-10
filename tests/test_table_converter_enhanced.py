@@ -1329,7 +1329,7 @@ class TestEndToEndPipeline:
         mock_client = MagicMock()
         mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             convert_table_to_latex(
                 table=table,
                 llm_client=mock_client,
@@ -1367,7 +1367,7 @@ class TestEndToEndPipeline:
         mock_client = MagicMock()
         mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             convert_table_to_latex(
                 table=table,
                 llm_client=mock_client,
@@ -1403,7 +1403,7 @@ class TestEndToEndPipeline:
         mock_client = MagicMock()
         mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
 
-        result = asyncio.get_event_loop().run_until_complete(
+        result = asyncio.run(
             convert_tables(
                 tables=tables,
                 llm_client=mock_client,
@@ -1655,6 +1655,7 @@ class TestTableConverterRealBlip2MetadataJson:
             assert "\\usepackage{booktabs}" in tex
             assert "\\label{" in tex
 
+    @pytest.mark.latex
     def test_pdflatex_compiles_each_table_preview(self, blip2_track_meta, tmp_path):
         from src.agents.shared.table_converter import (
             build_table_preview_documents,

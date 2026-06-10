@@ -2,10 +2,12 @@
 Simple test for ParseAgent functionality.
 Tests with a real PDF file and checks for JSON output.
 """
-import pytest
 import asyncio
 import json
+import os
 from pathlib import Path
+
+import pytest
 
 from src.config.schema import ModelConfig
 from src.agents.parse_agent.parse_agent import ParseAgent
@@ -19,8 +21,8 @@ class TestParseAgentSimple:
         """Create a ModelConfig for testing"""
         return ModelConfig(
             model_name="openai/gpt-4o-mini",
-            api_key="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",
-            base_url="https://openrouter.ai/api/v1"
+            api_key="test-api-key",
+            base_url="https://example.invalid/v1"
         )
 
     def test_agent_initialization(self, config):
@@ -30,17 +32,29 @@ class TestParseAgentSimple:
         assert agent.description == "Research paper understanding and parsing agent"
         assert agent.model_name == config.model_name
 
+    @pytest.mark.live_llm
+    @pytest.mark.slow
     @pytest.mark.asyncio
     async def test_parse_pdf_output_format(self, config):
         """Test that ParseAgent can parse a PDF and output JSON format"""
-        # You need to provide a real PDF file for this test
-        pdf_path = "/Users/pinkgranite/code_repo/local/academicHub/agentsys/test_pdf.pdf"
+        api_key = os.environ.get("OPENROUTER_API_KEY")
+        if not api_key:
+            pytest.skip("Set OPENROUTER_API_KEY to run the live ParseAgent test.")
+
+        pdf_path = os.environ.get("EASYPAPER_PARSE_TEST_PDF")
+        if not pdf_path:
+            pytest.skip("Set EASYPAPER_PARSE_TEST_PDF to a local PDF for this live test.")
 
         # Check if test file exists
         if not Path(pdf_path).exists():
             pytest.skip(f"Test PDF file not found at: {pdf_path}")
 
-        agent = ParseAgent(config)
+        live_config = ModelConfig(
+            model_name=os.environ.get("OPENROUTER_PARSE_MODEL", "openai/gpt-4o-mini"),
+            api_key=api_key,
+            base_url=os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+        )
+        agent = ParseAgent(live_config)
 
         try:
             # Run the agent
@@ -102,11 +116,11 @@ if __name__ == "__main__":
 
     config = ModelConfig(
         model_name="openai/gpt-4o-mini",
-        api_key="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",
-        base_url="https://openrouter.ai/api/v1"
+        api_key=os.environ.get("OPENROUTER_API_KEY", "test-api-key"),
+        base_url=os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
     )
 
-    pdf_path = "./test_pdf.pdf"
+    pdf_path = os.environ.get("EASYPAPER_PARSE_TEST_PDF", "./test_pdf.pdf")
 
     if not Path(pdf_path).exists():
         print(f"Please place a PDF file at: {pdf_path}")
