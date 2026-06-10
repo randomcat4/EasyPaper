@@ -8,6 +8,109 @@ from typing import Any, Dict, List
 
 from .models import DEFAULT_EMPIRICAL_SECTIONS, PaperPlan, PaperType, SectionPlan
 
+ECON_FINANCE_REQUIRED_SECTION_IDS = [
+    "introduction",
+    "data",
+    "empirical_strategy",
+    "results",
+    "robustness",
+    "conclusion",
+]
+
+ECON_FINANCE_OPTIONAL_SECTION_IDS = [
+    "abstract",
+    "institutional_background",
+    "theory_or_model",
+    "mechanisms",
+    "heterogeneity",
+    "appendix",
+    "references",
+]
+
+ECON_FINANCE_CANONICAL_SECTION_IDS = [
+    "abstract",
+    "introduction",
+    "institutional_background",
+    "theory_or_model",
+    "data",
+    "empirical_strategy",
+    "results",
+    "robustness",
+    "mechanisms",
+    "heterogeneity",
+    "conclusion",
+    "appendix",
+    "references",
+]
+
+ECON_FINANCE_SECTION_DEFAULTS: Dict[str, Dict[str, Any]] = {
+    "abstract": {
+        "title": "Abstract",
+        "content_sources": ["idea_hypothesis", "empirical_strategy", "results"],
+        "dependencies": ["introduction", "results", "conclusion"],
+    },
+    "introduction": {
+        "title": "Introduction",
+        "content_sources": ["introduction", "idea_hypothesis"],
+        "dependencies": [],
+    },
+    "institutional_background": {
+        "title": "Institutional Background",
+        "content_sources": ["institutional_background", "data"],
+        "dependencies": ["introduction"],
+    },
+    "theory_or_model": {
+        "title": "Theory or Model",
+        "content_sources": ["theory_or_model", "mechanisms", "idea_hypothesis"],
+        "dependencies": ["introduction"],
+    },
+    "data": {
+        "title": "Data",
+        "content_sources": ["data"],
+        "dependencies": ["introduction"],
+    },
+    "empirical_strategy": {
+        "title": "Empirical Strategy",
+        "content_sources": ["empirical_strategy", "method", "data"],
+        "dependencies": ["data"],
+    },
+    "results": {
+        "title": "Results",
+        "content_sources": ["results", "experiments", "data"],
+        "dependencies": ["empirical_strategy"],
+    },
+    "robustness": {
+        "title": "Robustness",
+        "content_sources": ["robustness", "results", "experiments"],
+        "dependencies": ["results"],
+    },
+    "mechanisms": {
+        "title": "Mechanisms",
+        "content_sources": ["mechanisms", "results", "theory_or_model"],
+        "dependencies": ["results"],
+    },
+    "heterogeneity": {
+        "title": "Heterogeneity",
+        "content_sources": ["heterogeneity", "results", "data"],
+        "dependencies": ["results"],
+    },
+    "conclusion": {
+        "title": "Conclusion",
+        "content_sources": ["conclusion", "idea_hypothesis", "results"],
+        "dependencies": ["results", "robustness"],
+    },
+    "appendix": {
+        "title": "Appendix",
+        "content_sources": ["robustness", "data", "empirical_strategy"],
+        "dependencies": ["conclusion"],
+    },
+    "references": {
+        "title": "References",
+        "content_sources": ["references"],
+        "dependencies": ["conclusion"],
+    },
+}
+
 
 def extract_reference_keys(references: List[str]) -> List[str]:
     keys = []
@@ -26,6 +129,16 @@ def get_section_title(section_type: str) -> str:
         "method": "Method",
         "experiment": "Experiments",
         "result": "Results",
+        "institutional_background": "Institutional Background",
+        "theory_or_model": "Theory or Model",
+        "data": "Data",
+        "empirical_strategy": "Empirical Strategy",
+        "results": "Results",
+        "robustness": "Robustness",
+        "mechanisms": "Mechanisms",
+        "heterogeneity": "Heterogeneity",
+        "appendix": "Appendix",
+        "references": "References",
         "discussion": "Discussion",
         "conclusion": "Conclusion",
     }
@@ -39,6 +152,16 @@ def get_default_sources(section_type: str) -> List[str]:
         "method": ["method"],
         "experiment": ["experiments", "data"],
         "result": ["experiments"],
+        "institutional_background": ["institutional_background", "data"],
+        "theory_or_model": ["theory_or_model", "mechanisms", "idea_hypothesis"],
+        "data": ["data"],
+        "empirical_strategy": ["empirical_strategy", "method", "data"],
+        "results": ["results", "experiments", "data"],
+        "robustness": ["robustness", "results", "experiments"],
+        "mechanisms": ["mechanisms", "results", "theory_or_model"],
+        "heterogeneity": ["heterogeneity", "results", "data"],
+        "appendix": ["robustness", "data", "empirical_strategy"],
+        "references": ["references"],
         "discussion": ["experiments", "method"],
         "conclusion": ["idea_hypothesis", "experiments"],
         "abstract": ["idea_hypothesis", "method", "experiments"],
@@ -52,11 +175,25 @@ def get_dependencies(section_type: str) -> List[str]:
         "method": ["introduction"],
         "experiment": ["method"],
         "result": ["experiment"],
+        "institutional_background": ["introduction"],
+        "theory_or_model": ["introduction"],
+        "data": ["introduction"],
+        "empirical_strategy": ["data"],
+        "results": ["empirical_strategy"],
+        "robustness": ["results"],
+        "mechanisms": ["results"],
+        "heterogeneity": ["results"],
+        "appendix": ["conclusion"],
+        "references": ["conclusion"],
         "discussion": ["result"],
         "conclusion": ["introduction", "result"],
         "abstract": ["introduction", "conclusion"],
     }
     return deps.get(section_type, [])
+
+
+def get_econ_finance_section_default(section_type: str) -> Dict[str, Any]:
+    return dict(ECON_FINANCE_SECTION_DEFAULTS.get(section_type, {}))
 
 
 def create_default_plan(
