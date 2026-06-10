@@ -65,7 +65,9 @@ def test_paper_generation_request_consumes_figures_manifest(tmp_path):
       "section": "results",
       "caption": "Event-study estimates.",
       "semantic_role": "result_figure",
-      "target_type": "data_visualization"
+      "target_type": "data_visualization",
+      "data_hash": "sha256:data",
+      "code_hash": "sha256:code"
     }
   ],
   "tables": []

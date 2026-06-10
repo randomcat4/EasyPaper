@@ -53,6 +53,7 @@ pytest tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_scri
 pytest tests/test_document_input_econ_constraints.py tests/test_orchestrator_passes_econ_constraints.py tests/test_planner_required_sections.py tests/test_econ_section_generation_content_brief.py tests/test_assembly_order_econ.py tests/test_no_autonomous_result_figures.py -q
 pytest tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py -q
 pytest tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py tests/test_easypaper_app_config_builder.py tests/test_artifact_manifest_v1.py tests/test_no_autonomous_result_figures.py -q
+pytest tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py tests/test_manifest_to_figure_specs.py tests/test_manifest_to_table_specs.py tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py -q
 python scripts/run_econ_paper.py examples/econ/aer_minimal_request.yaml --out outputs/aer_minimal_mock --mock-llm --no-pdf
 python scripts/run_econ_paper.py examples/econ/aer_minimal_request.yaml --out outputs/aer_minimal --mock-llm --no-pdf
 python scripts/run_econ_paper.py examples/finance/jfe_minimal_request.yaml --out outputs/jfe_minimal --mock-llm --no-pdf
@@ -94,6 +95,7 @@ pytest -m "not live_llm and not latex and not slow" -q
   `24 passed`
 - `tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py`: `5 passed`
 - `tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py tests/test_easypaper_app_config_builder.py tests/test_artifact_manifest_v1.py tests/test_no_autonomous_result_figures.py`: `15 passed`
+- `tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py tests/test_manifest_to_figure_specs.py tests/test_manifest_to_table_specs.py tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py`: `20 passed`
 - Mock runner smoke wrote `outputs/aer_minimal_mock/main.tex` plus
   `events.jsonl`, `request.normalized.json`, `manifest.normalized.json`,
   `config.redacted.yaml`, and `runner.summary.json`.
@@ -114,7 +116,7 @@ pytest -m "not live_llm and not latex and not slow" -q
 Result:
 
 ```text
-6 failed, 778 passed, 6 skipped, 4 deselected
+6 failed, 780 passed, 6 skipped, 4 deselected
 ```
 
 The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
@@ -204,3 +206,10 @@ The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
 - Added AER/JFE minimal PoC tests covering required sections, no legacy
   Experiment section, result figure placement, JFE anonymous/double-spacing/
   minimum-font hints, and output secret-pattern checks.
+
+## P9 Backlog Hardening Applied
+
+- Empirical result artifacts now require both `data_hash` and `code_hash`.
+- Non-result conceptual artifacts remain allowed without provenance hashes.
+- Added manifest tests for missing provenance rejection and non-result
+  backwards compatibility.

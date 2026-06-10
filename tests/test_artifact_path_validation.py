@@ -22,6 +22,8 @@ def _base_manifest(root, *, figure_path):
                 "caption": "Main estimates.",
                 "semantic_role": "result_figure",
                 "target_type": "data_visualization",
+                "data_hash": "sha256:data",
+                "code_hash": "sha256:code",
             }
         ],
         "tables": [],

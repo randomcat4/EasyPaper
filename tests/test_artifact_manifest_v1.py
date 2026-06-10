@@ -79,6 +79,8 @@ def test_manifest_normalizes_artifact_to_absolute_safe_path(tmp_path):
                 "path": "figures/main.pdf",
                 "section": "results",
                 "caption": "Main estimates.",
+                "data_hash": "sha256:data",
+                "code_hash": "sha256:code",
             }
         ],
         "tables": [],
@@ -90,3 +92,54 @@ def test_manifest_normalizes_artifact_to_absolute_safe_path(tmp_path):
     assert normalized.figures[0].latex_path == str(figure.resolve()).replace("\\", "/")
     assert normalized.figures[0].semantic_role == "result_figure"
     assert normalized.figures[0].target_type == "data_visualization"
+
+
+def test_empirical_result_artifacts_require_data_and_code_hashes(tmp_path):
+    root = tmp_path / "materials"
+    (root / "figures").mkdir(parents=True)
+    (root / "figures" / "main.pdf").write_bytes(b"%PDF-1.4\n")
+    manifest = {
+        "version": MANIFEST_VERSION,
+        "materials_root": str(root),
+        "figures": [
+            {
+                "id": "fig:main",
+                "path": "figures/main.pdf",
+                "section": "results",
+                "caption": "Main estimates.",
+                "semantic_role": "result_figure",
+                "target_type": "data_visualization",
+                "code_hash": "sha256:code",
+            }
+        ],
+        "tables": [],
+    }
+
+    with pytest.raises(ArtifactManifestError, match="data_hash"):
+        normalize_artifact_manifest(manifest)
+
+
+def test_non_result_concept_artifact_does_not_require_hashes(tmp_path):
+    root = tmp_path / "materials"
+    (root / "figures").mkdir(parents=True)
+    (root / "figures" / "concept.pdf").write_bytes(b"%PDF-1.4\n")
+    manifest = {
+        "version": MANIFEST_VERSION,
+        "materials_root": str(root),
+        "figures": [
+            {
+                "id": "fig:concept",
+                "path": "figures/concept.pdf",
+                "section": "introduction",
+                "caption": "Conceptual overview.",
+                "semantic_role": "conceptual_framework",
+                "target_type": "infograph",
+            }
+        ],
+        "tables": [],
+    }
+
+    normalized = normalize_artifact_manifest(manifest)
+
+    assert normalized.figures[0].data_hash == ""
+    assert normalized.figures[0].code_hash == ""

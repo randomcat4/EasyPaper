@@ -137,6 +137,23 @@ def _default_semantic_role(kind: str, section: str, target_type: str) -> str:
     return ""
 
 
+def _is_empirical_result_artifact(
+    *,
+    kind: str,
+    section: str,
+    target_type: str,
+    semantic_role: str,
+) -> bool:
+    normalized_section = section.strip().lower().replace("-", "_").replace(" ", "_")
+    normalized_target = target_type.strip().lower().replace("-", "_").replace(" ", "_")
+    normalized_role = semantic_role.strip().lower().replace("-", "_").replace(" ", "_")
+    return (
+        normalized_target == "data_visualization"
+        or normalized_role in {"result_figure", "result_table", "result_plot"}
+        or (kind in {"figure", "table"} and normalized_section in RESULT_SECTIONS)
+    )
+
+
 def _validate_artifact_path(
     path_text: str,
     *,
@@ -199,6 +216,22 @@ def _normalize_items(
             semantic_role = _default_semantic_role(kind, section, target_type)
         if kind == "figure" and not target_type and semantic_role == "result_figure":
             target_type = "data_visualization"
+        data_hash = str(raw.get("data_hash") or "").strip()
+        code_hash = str(raw.get("code_hash") or "").strip()
+        if _is_empirical_result_artifact(
+            kind=kind,
+            section=section,
+            target_type=target_type,
+            semantic_role=semantic_role,
+        ):
+            if not data_hash:
+                raise ArtifactManifestError(
+                    f"{kind} artifact {artifact_id} requires data_hash for empirical provenance."
+                )
+            if not code_hash:
+                raise ArtifactManifestError(
+                    f"{kind} artifact {artifact_id} requires code_hash for empirical provenance."
+                )
 
         known_keys = {
             "id",
@@ -224,8 +257,8 @@ def _normalize_items(
                 semantic_role=semantic_role,
                 target_type=target_type,
                 caption_mode=caption_mode,
-                data_hash=str(raw.get("data_hash") or ""),
-                code_hash=str(raw.get("code_hash") or ""),
+                data_hash=data_hash,
+                code_hash=code_hash,
                 title=str(raw.get("title") or ""),
                 extra={k: v for k, v in raw.items() if k not in known_keys},
             )
