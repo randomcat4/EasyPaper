@@ -56,6 +56,7 @@ async def verify_claim_and_emit(
         paragraph_plan=para,
         evidence_dag=evidence_dag,
         valid_citation_keys=valid_keys_set,
+        section_type=section_type,
     )
 
     if emitter is not None:

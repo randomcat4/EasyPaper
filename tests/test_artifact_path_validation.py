@@ -8,6 +8,8 @@ from src.agents.metadata_agent.artifact_manifest import (
     ArtifactManifestError,
     normalize_artifact_manifest,
 )
+from src.agents.metadata_agent.metadata_utils import resolve_direct_metadata_paths, validate_file_paths
+from src.agents.metadata_agent.models import FigureSpec, PaperMetaData
 
 
 def _base_manifest(root, *, figure_path):
@@ -87,3 +89,56 @@ def test_space_in_materials_path_smoke(tmp_path):
 
     assert "materials with space" in normalized.figures[0].latex_path
     assert "\\" not in normalized.figures[0].latex_path
+
+
+def test_absolute_path_outside_materials_root_is_rejected(tmp_path):
+    root = tmp_path / "materials"
+    root.mkdir()
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(b"%PDF-1.4\n")
+
+    with pytest.raises(ArtifactManifestError, match="escapes materials_root"):
+        normalize_artifact_manifest(_base_manifest(root, figure_path=outside))
+
+
+def test_direct_metadata_absolute_escape_is_rejected(tmp_path):
+    root = tmp_path / "materials"
+    root.mkdir()
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(b"%PDF-1.4\n")
+    metadata = PaperMetaData(
+        title="Empirical paper",
+        idea_hypothesis="Question.",
+        method="Design.",
+        data="Panel data.",
+        experiments="Results.",
+        materials_root=str(root),
+        figures=[
+            FigureSpec(
+                id="fig:outside",
+                caption="Main estimates.",
+                target_type="data_visualization",
+                semantic_role="result_figure",
+                file_path=str(outside),
+            )
+        ],
+    )
+
+    errors = validate_file_paths(metadata)
+
+    assert errors
+    assert "escapes materials_root" in errors[0]
+
+
+def test_resolve_direct_metadata_paths_rejects_absolute_escape(tmp_path):
+    root = tmp_path / "materials"
+    root.mkdir()
+    outside = tmp_path / "outside.csv"
+    outside.write_text("a,b\n1,2\n", encoding="utf-8")
+    raw = {
+        "materials_root": str(root),
+        "tables": [{"id": "tab:outside", "caption": "Outside.", "file_path": str(outside)}],
+    }
+
+    with pytest.raises(ValueError, match="escapes materials_root"):
+        resolve_direct_metadata_paths(raw, tmp_path, tmp_path)

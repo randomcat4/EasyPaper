@@ -30,6 +30,7 @@ from .checkers.style_check import StyleChecker
 from .checkers.logic_check import LogicChecker
 from .checkers.structure_check import StructureChecker
 from .checkers.evidence_check import EvidenceChecker
+from .checkers.econ_attack_pack import EconAttackPackChecker
 
 if TYPE_CHECKING:
     from fastapi import APIRouter
@@ -95,6 +96,7 @@ class ReviewerAgent(BaseAgent):
         """
         self.register_checker(StyleChecker(skill_registry=self._skill_registry))
         self.register_checker(StructureChecker())
+        self.register_checker(EconAttackPackChecker())
 
         try:
             llm_client = LLMClient(

@@ -124,7 +124,8 @@ def validate_file_paths(metadata: "PaperMetaData") -> List[str]:
     Validate that provided figure/table file paths exist before generation.
     """
     errors = []
-    base_path = getattr(metadata, "materials_root", None) or os.getcwd()
+    materials_root = getattr(metadata, "materials_root", None)
+    base_path = materials_root or os.getcwd()
 
     for fig in metadata.figures:
         if is_empirical_result_figure(fig) and fig.auto_generate and not fig.file_path:
@@ -139,7 +140,11 @@ def validate_file_paths(metadata: "PaperMetaData") -> List[str]:
         if fig.auto_generate:
             continue
         if fig.file_path:
-            resolved = resolve_asset_path(fig.file_path, materials_root=base_path)
+            resolved = resolve_asset_path(
+                fig.file_path,
+                materials_root=base_path,
+                require_within_root=bool(materials_root),
+            )
             if not resolved.exists:
                 errors.append(format_resolution_error("Figure", fig.file_path, resolved))
 
@@ -147,7 +152,11 @@ def validate_file_paths(metadata: "PaperMetaData") -> List[str]:
         if tbl.auto_generate:
             continue
         if tbl.file_path:
-            resolved = resolve_asset_path(tbl.file_path, materials_root=base_path)
+            resolved = resolve_asset_path(
+                tbl.file_path,
+                materials_root=base_path,
+                require_within_root=bool(materials_root),
+            )
             if not resolved.exists:
                 errors.append(format_resolution_error("Table", tbl.file_path, resolved))
         elif not tbl.content and not tbl.auto_generate:
@@ -174,6 +183,14 @@ def resolve_direct_metadata_paths(raw: Dict[str, Any], base: Path, repo: Path) -
                 fallback_base=str(base),
             )
             fig["file_path"] = str(Path(resolved.resolved_path or fp).resolve())
+        elif fp and materials_root:
+            resolved = resolve_asset_path(
+                fp,
+                materials_root=materials_root,
+                require_within_root=True,
+            )
+            if resolved.error:
+                raise ValueError(format_resolution_error("Figure", fp, resolved))
 
     for tab in raw.get("tables") or []:
         fp = tab.get("file_path")
@@ -184,6 +201,14 @@ def resolve_direct_metadata_paths(raw: Dict[str, Any], base: Path, repo: Path) -
                 fallback_base=str(base),
             )
             tab["file_path"] = str(Path(resolved.resolved_path or fp).resolve())
+        elif fp and materials_root:
+            resolved = resolve_asset_path(
+                fp,
+                materials_root=materials_root,
+                require_within_root=True,
+            )
+            if resolved.error:
+                raise ValueError(format_resolution_error("Table", fp, resolved))
 
     tpl = raw.get("template_path")
     if tpl and not Path(tpl).is_absolute():
@@ -216,16 +241,21 @@ def convert_figures_for_latex(metadata: "PaperMetaData") -> int:
 
     latex_ok = {".pdf", ".png", ".jpg", ".jpeg", ".eps"}
     converted = 0
-    base_path = getattr(metadata, "materials_root", None) or os.getcwd()
+    materials_root = getattr(metadata, "materials_root", None)
+    base_path = materials_root or os.getcwd()
     derived_dir = os.path.join(base_path, ".easypaper", "derived_figures")
 
     for fig in metadata.figures:
         if fig.auto_generate or not fig.file_path:
             continue
-        resolved = fig.file_path if os.path.isabs(fig.file_path) else os.path.join(base_path, fig.file_path)
-        resolved = os.path.normpath(resolved)
-        if not os.path.exists(resolved):
+        asset = resolve_asset_path(
+            fig.file_path,
+            materials_root=base_path,
+            require_within_root=bool(materials_root),
+        )
+        if not asset.exists:
             continue
+        resolved = os.path.normpath(asset.resolved_path or fig.file_path)
         ext = os.path.splitext(resolved)[1].lower()
         if ext in latex_ok:
             continue

@@ -11,6 +11,7 @@ from hashlib import sha1
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from ..shared.asset_paths import resolve_asset_path
 from .models import FigureSpec, PaperMetaData
 from .metadata_utils import is_empirical_result_figure
 
@@ -278,10 +279,14 @@ def resolve_figure_file_path(fig: FigureSpec, materials_root: str | Path | None)
     if not fig.file_path:
         return None
 
-    candidate = Path(fig.file_path).expanduser()
-    if not candidate.is_absolute() and materials_root:
-        candidate = Path(materials_root) / candidate
-    return candidate.resolve()
+    resolved = resolve_asset_path(
+        fig.file_path,
+        materials_root=str(materials_root) if materials_root else None,
+        require_within_root=bool(materials_root),
+    )
+    if resolved.error or not resolved.resolved_path:
+        return None
+    return Path(resolved.resolved_path).resolve()
 
 
 def _normalize_path_for_metadata(path: Path, materials_root: Path) -> str:

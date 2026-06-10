@@ -120,6 +120,33 @@ _NON_RESULT_FIGURE_ROLES = (
     "taxonomy",
 )
 
+_ROBUSTNESS_MAIN_RESULT_TERMS = (
+    "new main result",
+    "new primary result",
+    "additional main result",
+    "main result is",
+    "primary finding is",
+    "central finding is",
+    "headline result",
+    "robustness checks reveal",
+    "robustness reveals",
+    "robustness shows a new",
+)
+
+_ROBUSTNESS_BRIDGE_TERMS = (
+    "confirm",
+    "confirms",
+    "support",
+    "supports",
+    "consistent",
+    "stable",
+    "remain",
+    "remains",
+    "unchanged",
+    "robust to",
+    "does not overturn",
+)
+
 
 def _norm(value: Any) -> str:
     text = str(value or "").strip().lower()
@@ -151,6 +178,11 @@ def is_related_work_like_section(section_type: str) -> bool:
 def is_method_like_section(section_type: str) -> bool:
     normalized = _norm(section_type).replace(" ", "_")
     return normalized in {"method", "methodology"} or normalized.startswith(("method_", "methodology_"))
+
+
+def is_robustness_like_section(section_type: str) -> bool:
+    normalized = _norm(section_type).replace(" ", "_")
+    return normalized == "robustness" or normalized.startswith(("robustness_", "sensitivity_"))
 
 
 def is_contribution_summary_paragraph_for_section(
@@ -639,6 +671,59 @@ def find_conclusion_structure_issues(plan: PaperPlan) -> List[PlanReviewIssue]:
     return issues
 
 
+def find_robustness_narrative_bridge_issues(plan: PaperPlan) -> List[PlanReviewIssue]:
+    """Find robustness plans that introduce a new headline result."""
+    issues: List[PlanReviewIssue] = []
+    for section in getattr(plan, "sections", []) or []:
+        section_type = getattr(section, "section_type", "")
+        section_title = getattr(section, "section_title", "")
+        if not (
+            is_robustness_like_section(section_type)
+            or "robustness" in _norm(section_title)
+            or "sensitivity" in _norm(section_title)
+        ):
+            continue
+        for idx, paragraph in enumerate(_flatten_section_paragraphs(section)):
+            blob = _text_blob(
+                section_type,
+                section_title,
+                getattr(paragraph, "key_point", ""),
+                " ".join(getattr(paragraph, "supporting_points", []) or []),
+                getattr(paragraph, "role", ""),
+            )
+            if not _contains_any(blob, _ROBUSTNESS_MAIN_RESULT_TERMS):
+                continue
+            if _contains_any(blob, _ROBUSTNESS_BRIDGE_TERMS):
+                continue
+            issues.append(
+                PlanReviewIssue(
+                    issue_id=f"det-robustness-new-main-result-{section_type}-p{idx}",
+                    section_type=section_type,
+                    paragraph_locator=f"p{idx}",
+                    category="econ_narrative_bridge",
+                    severity=PlanReviewSeverity.MAJOR,
+                    title="Robustness planned as a new main result",
+                    description=(
+                        "The robustness section is planned to introduce a new "
+                        "main/headline result instead of checking whether the "
+                        "primary result survives alternative specifications."
+                    ),
+                    recommendation=(
+                        "Reframe robustness as confirmation, sensitivity, placebo, "
+                        "or falsification evidence that bridges back to the main "
+                        "results section. Move any genuinely new headline finding "
+                        "to Results or Heterogeneity."
+                    ),
+                    expected_plan_change=(
+                        "Rewrite this robustness paragraph so it explicitly "
+                        "connects to the main result rather than presenting a new "
+                        "central finding."
+                    ),
+                )
+            )
+    return issues
+
+
 def deterministic_plan_review_issues(
     plan: PaperPlan,
     table_provenance: Optional[Mapping[str, Any]] = None,
@@ -647,6 +732,7 @@ def deterministic_plan_review_issues(
     """Return deterministic plan-review issues for structural plan contracts."""
     return [
         *find_conclusion_structure_issues(plan),
+        *find_robustness_narrative_bridge_issues(plan),
         *find_contribution_terminal_list_issues(plan),
         *find_intro_table_placement_issues(plan, table_provenance=table_provenance),
         *find_figure_placement_issues(plan, figure_provenance=figure_provenance),

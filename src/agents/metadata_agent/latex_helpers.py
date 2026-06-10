@@ -25,7 +25,11 @@ def collect_figure_paths(
             continue
         figure_path = getattr(fig, "derived_file_path", None) or fig.file_path
         if figure_path:
-            resolved = resolve_asset_path(figure_path, materials_root=base_path)
+            resolved = resolve_asset_path(
+                figure_path,
+                materials_root=base_path,
+                require_within_root=bool(base_path),
+            )
             if resolved.exists and resolved.resolved_path:
                 paths[fig.id] = resolved.resolved_path
             else:

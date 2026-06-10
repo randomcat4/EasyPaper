@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from ..shared.asset_paths import resolve_asset_path
 from .models import FigureSpec, PaperMetaData, TableSpec
 
 MANIFEST_VERSION = "econ-finance-artifact-manifest/v1"
+MANIFEST_V2_VERSION = "econ-finance-artifact-manifest/v2"
+BUNDLE_V2_VERSION = "skill4econ-easypaper-bundle/v2"
 FIGURE_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".svg"}
 TABLE_EXTENSIONS = {".tex", ".csv", ".md"}
 CAPTION_MODES = {"locked", "polish"}
@@ -46,6 +50,11 @@ class NormalizedArtifactManifest:
     version: str
     materials_root: Path
     source_agent: str = ""
+    run_status: str = ""
+    claim_level: str = ""
+    diagnostics: list[dict[str, Any]] = field(default_factory=list)
+    allowed_paper_uses: list[str] = field(default_factory=list)
+    forbidden_claims: list[str] = field(default_factory=list)
     figures: list[NormalizedArtifact] = field(default_factory=list)
     tables: list[NormalizedArtifact] = field(default_factory=list)
 
@@ -160,25 +169,31 @@ def _validate_artifact_path(
     materials_root: Path,
     kind: str,
 ) -> tuple[Path, str]:
-    if any(segment == ".." for segment in _path_segments(path_text)):
-        raise ArtifactManifestError(f"{kind} path may not contain '..': {path_text}")
-
-    candidate = Path(path_text).expanduser()
-    if not candidate.is_absolute():
-        candidate = materials_root / candidate
-    resolved = candidate.resolve()
-
     allowed_extensions = FIGURE_EXTENSIONS if kind == "figure" else TABLE_EXTENSIONS
-    if resolved.suffix.lower() not in allowed_extensions:
+    if Path(path_text).suffix.lower() not in allowed_extensions:
         raise ArtifactManifestError(
-            f"{kind} path has unsupported extension {resolved.suffix!r}: {path_text}"
+            f"{kind} path has unsupported extension {Path(path_text).suffix.lower()!r}: {path_text}"
         )
-    if not resolved.is_file():
-        raise ArtifactManifestError(f"{kind} file does not exist: {_posix(resolved)}")
 
-    root_resolved = materials_root.resolve()
+    resolved_asset = resolve_asset_path(
+        path_text,
+        materials_root=str(materials_root),
+        require_within_root=True,
+        allowed_extensions=allowed_extensions,
+    )
+    if resolved_asset.error:
+        if "may not contain" in resolved_asset.error:
+            raise ArtifactManifestError(f"{kind} path may not contain '..': {path_text}")
+        if "escapes" in resolved_asset.error:
+            raise ArtifactManifestError(f"{kind} path escapes materials_root: {path_text}")
+        raise ArtifactManifestError(f"{kind} path invalid: {resolved_asset.error}")
+    if not resolved_asset.exists:
+        candidate = Path(resolved_asset.resolved_path or path_text).expanduser().resolve()
+        raise ArtifactManifestError(f"{kind} file does not exist: {_posix(candidate)}")
+
+    resolved = Path(resolved_asset.resolved_path or path_text).resolve()
     try:
-        rel = resolved.relative_to(root_resolved)
+        rel = resolved.relative_to(materials_root.resolve())
     except ValueError as exc:
         raise ArtifactManifestError(
             f"{kind} path escapes materials_root: {path_text}"
@@ -266,6 +281,79 @@ def _normalize_items(
     return normalized
 
 
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _string_list(value: Any) -> list[str]:
+    return [str(item) for item in value] if isinstance(value, list) else []
+
+
+def _normalize_v2_item(raw: Mapping[str, Any], *, kind: str) -> dict[str, Any]:
+    files = raw.get("files") if isinstance(raw.get("files"), Mapping) else {}
+    path_value = raw.get("path") or raw.get("file_path") or files.get("path")
+    section = raw.get("section") or raw.get("section_type") or raw.get("paper_section")
+    caption = raw.get("caption") or raw.get("locked_caption") or raw.get("title")
+    role = raw.get("semantic_role") or raw.get("role")
+    normalized = dict(raw)
+    normalized["id"] = str(raw.get("id") or raw.get("label") or raw.get("artifact_id") or "")
+    normalized["path"] = str(path_value or "")
+    normalized["section"] = str(section or "results")
+    normalized["caption"] = str(caption or "")
+    if role:
+        normalized["semantic_role"] = str(role)
+    if kind == "figure":
+        normalized.setdefault("target_type", raw.get("target_type") or "data_visualization")
+    normalized.setdefault("caption_mode", raw.get("caption_mode") or "locked")
+    normalized.setdefault("data_hash", raw.get("data_hash") or raw.get("source_hash") or "")
+    normalized.setdefault("code_hash", raw.get("code_hash") or raw.get("producer_hash") or "")
+    return normalized
+
+
+def _items_from_v2(manifest: Mapping[str, Any], *, kind: str) -> list[dict[str, Any]]:
+    direct = _as_list(manifest.get("figures" if kind == "figure" else "tables"))
+    files = manifest.get("files") if isinstance(manifest.get("files"), Mapping) else {}
+    nested = _as_list(files.get("figures" if kind == "figure" else "tables"))
+    artifact_type = "figure" if kind == "figure" else "table"
+    from_artifacts = [
+        item
+        for item in _as_list(manifest.get("artifacts"))
+        if isinstance(item, Mapping)
+        and str(item.get("type") or item.get("kind") or "").lower() == artifact_type
+    ]
+    return [
+        _normalize_v2_item(item, kind=kind)
+        for item in [*direct, *nested, *from_artifacts]
+        if isinstance(item, Mapping)
+    ]
+
+
+def _normalize_manifest_version(version: Any) -> str:
+    text = str(version or "").strip()
+    if text in {MANIFEST_VERSION, MANIFEST_V2_VERSION, BUNDLE_V2_VERSION}:
+        return text
+    raise ArtifactManifestError(
+        f"Artifact manifest version must be {MANIFEST_VERSION!r} or v2-compatible; got {version!r}."
+    )
+
+
+def _validate_v2_hashes(items: list[NormalizedArtifact], *, kind: str) -> None:
+    pattern = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
+    for item in items:
+        if not _is_empirical_result_artifact(
+            kind=kind,
+            section=item.section,
+            target_type=item.target_type,
+            semantic_role=item.semantic_role,
+        ):
+            continue
+        for key, value in {"data_hash": item.data_hash, "code_hash": item.code_hash}.items():
+            if value and not pattern.match(value):
+                raise ArtifactManifestError(
+                    f"{kind} artifact {item.id} requires production v2 {key} as sha256:<64 hex>."
+                )
+
+
 def normalize_artifact_manifest(
     payload: Mapping[str, Any] | str | Path,
     *,
@@ -276,28 +364,42 @@ def normalize_artifact_manifest(
     manifest, loaded_path = _as_mapping(payload)
     source_path = Path(manifest_path).expanduser().resolve() if manifest_path else loaded_path
 
-    version = manifest.get("version")
-    if version != MANIFEST_VERSION:
-        raise ArtifactManifestError(
-            f"Artifact manifest version must be {MANIFEST_VERSION!r}; got {version!r}."
-        )
+    version = _normalize_manifest_version(manifest.get("version"))
+    is_v2 = version in {MANIFEST_V2_VERSION, BUNDLE_V2_VERSION}
     materials_root = _resolve_materials_root(
-        manifest.get("materials_root"),
+        manifest.get("materials_root")
+        or (manifest.get("files", {}) if isinstance(manifest.get("files"), Mapping) else {}).get("materials_root")
+        or "replication/materials",
         manifest_path=source_path,
         repo_root=repo_root,
     )
 
-    figures = manifest.get("figures") or []
-    tables = manifest.get("tables") or []
+    figures = _items_from_v2(manifest, kind="figure") if is_v2 else manifest.get("figures") or []
+    tables = _items_from_v2(manifest, kind="table") if is_v2 else manifest.get("tables") or []
     if not isinstance(figures, list) or not isinstance(tables, list):
         raise ArtifactManifestError("Artifact manifest figures and tables must be lists.")
 
+    normalized_figures = _normalize_items(figures, materials_root=materials_root, kind="figure")
+    normalized_tables = _normalize_items(tables, materials_root=materials_root, kind="table")
+    if is_v2:
+        _validate_v2_hashes(normalized_figures, kind="figure")
+        _validate_v2_hashes(normalized_tables, kind="table")
+
     return NormalizedArtifactManifest(
-        version=MANIFEST_VERSION,
+        version=version,
         materials_root=materials_root,
-        source_agent=str(manifest.get("source_agent") or ""),
-        figures=_normalize_items(figures, materials_root=materials_root, kind="figure"),
-        tables=_normalize_items(tables, materials_root=materials_root, kind="table"),
+        source_agent=str(manifest.get("source_agent") or manifest.get("producer") or ""),
+        run_status=str(manifest.get("run_status") or manifest.get("status") or ""),
+        claim_level=str(manifest.get("claim_level") or ""),
+        diagnostics=[
+            dict(item)
+            for item in _as_list(manifest.get("diagnostics"))
+            if isinstance(item, Mapping)
+        ],
+        allowed_paper_uses=_string_list(manifest.get("allowed_paper_uses")),
+        forbidden_claims=_string_list(manifest.get("forbidden_claims")),
+        figures=normalized_figures,
+        tables=normalized_tables,
     )
 
 

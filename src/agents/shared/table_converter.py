@@ -2156,6 +2156,7 @@ def _read_table_content(
             table.file_path,
             materials_root=base_path,
             fallback_base=fallback_base_path,
+            require_within_root=bool(base_path),
         )
         file_path = resolved.resolved_path or table.file_path
 

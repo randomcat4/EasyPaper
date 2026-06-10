@@ -6,8 +6,10 @@ Feedback Checkers Package
 """
 from .base import FeedbackChecker
 from .word_count import WordCountChecker
+from .econ_attack_pack import EconAttackPackChecker
 
 __all__ = [
     "FeedbackChecker",
     "WordCountChecker",
+    "EconAttackPackChecker",
 ]
