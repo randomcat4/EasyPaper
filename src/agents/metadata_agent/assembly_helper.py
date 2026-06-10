@@ -9,6 +9,37 @@ from typing import Any, Dict, List, Optional, Set
 from ..shared.reference_pool import ReferencePool
 
 
+def _venue_int(value: Any) -> Optional[int]:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _latex_word_count(text: str) -> int:
+    cleaned = re.sub(r"\\[a-zA-Z]+\*?(?:\[[^\]]*\])?(?:\{[^}]*\})?", " ", text or "")
+    cleaned = re.sub(r"[^A-Za-z0-9']+", " ", cleaned)
+    return len([word for word in cleaned.split() if word])
+
+
+def _truncate_to_word_limit(text: str, limit: int) -> str:
+    words = str(text or "").split()
+    if len(words) <= limit:
+        return str(text or "")
+    return " ".join(words[:limit])
+
+
+def _venue_author(venue_config: Optional[Dict[str, Any]]) -> str:
+    if isinstance(venue_config, dict) and venue_config.get("anonymous"):
+        return "Anonymous Manuscript"
+    return "Author Names"
+
+
+def _total_word_count(sections: Dict[str, str]) -> int:
+    return sum(_latex_word_count(content) for content in (sections or {}).values())
+
+
 def assemble_paper(
     *,
     title: str,
@@ -20,7 +51,12 @@ def assemble_paper(
     validate_and_fix_citations_fn,
     section_order: Optional[List[str]] = None,
     section_titles: Optional[Dict[str, str]] = None,
+    venue_config: Optional[Dict[str, Any]] = None,
 ) -> str:
+    venue_config = venue_config or {}
+    abstract_limit = _venue_int(venue_config.get("abstract_limit"))
+    author = _venue_author(venue_config)
+    total_word_count = _total_word_count(sections)
     latex = r"""\documentclass[11pt]{article}
 \usepackage[utf8]{inputenc}
 \usepackage{amsmath,amssymb}
@@ -29,7 +65,7 @@ def assemble_paper(
 \usepackage{natbib}
 
 \title{""" + escape_latex_fn(title) + r"""}
-\author{Author Names}
+\author{""" + escape_latex_fn(author) + r"""}
 \date{\today}
 
 \begin{document}
@@ -37,6 +73,11 @@ def assemble_paper(
 \maketitle
 
 """
+    if venue_config.get("require_total_word_count"):
+        latex += (
+            "\\noindent\\textbf{Total word count:} "
+            f"{total_word_count}\\par\n\n"
+        )
 
     if "abstract" in sections:
         abstract_text = sections["abstract"].strip()
@@ -45,6 +86,8 @@ def assemble_paper(
         abstract_text = re.sub(r'\\begin\{abstract\}\s*', '', abstract_text)
         abstract_text = re.sub(r'\s*\\end\{abstract\}', '', abstract_text)
         abstract_text = abstract_text.strip()
+        if abstract_limit:
+            abstract_text = _truncate_to_word_limit(abstract_text, abstract_limit)
         latex += r"\begin{abstract}" + "\n"
         latex += abstract_text + "\n"
         latex += r"\end{abstract}" + "\n\n"

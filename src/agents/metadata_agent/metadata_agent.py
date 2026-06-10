@@ -1816,6 +1816,7 @@ class MetaDataAgent(ReActAgent):
                 valid_citation_keys=ref_pool.valid_citation_keys,
                 section_order=paper_plan.get_compile_section_order() if paper_plan else None,
                 section_titles=paper_plan.get_section_titles() if paper_plan else None,
+                venue_config=venue_config,
             )
             total_words = sum(r.word_count for r in sections_results if r.word_count)
 
@@ -2419,6 +2420,7 @@ class MetaDataAgent(ReActAgent):
         valid_citation_keys: set = None,
         section_order: Optional[List[str]] = None,
         section_titles: Optional[Dict[str, str]] = None,
+        venue_config: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Assemble complete LaTeX document with final citation validation"""
         if valid_citation_keys is None:
@@ -2433,6 +2435,7 @@ class MetaDataAgent(ReActAgent):
             validate_and_fix_citations_fn=self._validate_and_fix_citations,
             section_order=section_order,
             section_titles=section_titles,
+            venue_config=venue_config,
         )
 
     # =========================================================================
