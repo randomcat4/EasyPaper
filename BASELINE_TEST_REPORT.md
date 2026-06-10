@@ -34,6 +34,7 @@ pytest tests/test_econ_venue_configs.py -q
 pytest tests/test_metadata_econ_fields.py -q
 pytest tests/test_document_input_econ_constraints.py -q
 pytest tests/test_plan_request_econ_fields.py -q
+pytest tests/test_effective_venue_config.py -q
 pytest -m "not live_llm and not latex and not slow" -q
 ```
 
@@ -48,6 +49,7 @@ pytest -m "not live_llm and not latex and not slow" -q
 - `tests/test_metadata_econ_fields.py`: `3 passed`
 - `tests/test_document_input_econ_constraints.py`: `5 passed`
 - `tests/test_plan_request_econ_fields.py`: `4 passed`
+- `tests/test_effective_venue_config.py`: `5 passed`
 - Full fast suite now runs to completion without collection errors.
 
 ## Full Fast Suite Baseline
@@ -61,7 +63,7 @@ pytest -m "not live_llm and not latex and not slow" -q
 Result:
 
 ```text
-6 failed, 698 passed, 6 skipped, 4 deselected
+6 failed, 703 passed, 6 skipped, 4 deselected
 ```
 
 The 4 deselected tests are marker-excluded live/LaTeX/slow tests.

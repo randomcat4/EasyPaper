@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, List, Dict, Any, Optional, Tuple, Set
 from pathlib import Path
 
 import httpx
+import yaml
 
 from .progress import ProgressEmitter, ProgressCallback, Phase
 from ..shared.llm_client import (
@@ -429,6 +430,69 @@ class MetaDataAgent(ReActAgent):
 
     def _effective_style_guide(self, metadata: PaperMetaData) -> Optional[str]:
         return metadata.style_guide or self._configured_venue_profile()
+
+    @staticmethod
+    def _normalize_venue_key(value: Optional[str]) -> str:
+        if not value:
+            return ""
+        return "-".join(
+            token
+            for token in re.sub(r"[^a-z0-9]+", " ", str(value).strip().lower()).split()
+            if token
+        )
+
+    def _effective_venue_config(
+        self,
+        style_guide: Optional[str] = None,
+        venue: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Resolve an economics/finance venue config without breaking legacy styles.
+
+        Venue takes priority over style_guide. Unknown values return None so
+        existing AI/ML generation paths continue to work.
+        """
+        aliases = {
+            "aer": "american-economic-review",
+            "american-economic-review": "american-economic-review",
+            "american-economics-review": "american-economic-review",
+            "qje": "quarterly-journal-of-economics",
+            "quarterly-journal-of-economics": "quarterly-journal-of-economics",
+            "jfe": "journal-of-financial-economics",
+            "journal-of-financial-economics": "journal-of-financial-economics",
+        }
+        file_names = {
+            "american-economic-review": "aer.yaml",
+            "quarterly-journal-of-economics": "qje.yaml",
+            "journal-of-financial-economics": "jfe.yaml",
+        }
+
+        for raw in (venue, style_guide):
+            key = self._normalize_venue_key(raw)
+            canonical = aliases.get(key)
+            if not canonical:
+                continue
+
+            if self._skill_registry is not None:
+                skill = self._skill_registry.get_venue_profile(canonical)
+                if skill and skill.venue_config:
+                    return dict(skill.venue_config)
+
+            venue_path = (
+                Path(__file__).resolve().parents[2]
+                / "skills"
+                / "builtin"
+                / "venues"
+                / file_names[canonical]
+            )
+            try:
+                payload = yaml.safe_load(venue_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                print(f"[MetaDataAgent] Warning: venue config lookup failed for {raw}: {exc}")
+                return None
+            if isinstance(payload, dict) and isinstance(payload.get("venue_config"), dict):
+                return dict(payload["venue_config"])
+        return None
 
     @property
     def router(self) -> "APIRouter":
