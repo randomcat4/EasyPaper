@@ -88,6 +88,7 @@ class FigureSpec(BaseModel):
         - `caption` (str): Figure caption
         - `description` (str): Helps Writer understand/reference the figure
         - `section` (str): Suggested section placement
+        - `section_type` (str, optional): Canonical section id for planner/generation placement
         - `file_path` (str, optional): Path to the source figure file
         - `derived_file_path` (str, optional): Staged LaTeX-compatible render path
         - `wide` (bool): If True, use figure* for double-column spanning
@@ -100,6 +101,7 @@ class FigureSpec(BaseModel):
     caption: str                         # Figure caption
     description: str = ""                # Helps Writer understand/reference
     section: str = ""                    # Suggested section placement
+    section_type: Optional[str] = None    # Canonical section placement
     
     # Source
     file_path: Optional[str] = None      # Source identity, e.g. "figures/model.tiff"
@@ -114,6 +116,9 @@ class FigureSpec(BaseModel):
     style: Optional[str] = None              # Dreamer style/venue; explicit value wins
     target_type: Optional[str] = None        # Dreamer target type; explicit value wins
     semantic_role: str = ""                  # conceptual_framework, pipeline, result_plot, etc.
+    caption_mode: str = "locked"             # locked preserves manifest factual content
+    data_hash: str = ""                      # Provenance hash for empirical artifacts
+    code_hash: str = ""                      # Provenance hash for empirical artifacts
     supplementation_rationale: str = ""      # Why the figure belongs in the narrative
     supplemental: bool = False               # True when EasyPaper autonomously added it
     generated_by: str = ""                   # e.g. easypaper_figure_supplementation
@@ -133,6 +138,7 @@ class TableSpec(BaseModel):
         - `caption` (str): Table caption
         - `description` (str): Helps Writer understand/reference the table
         - `section` (str): Suggested section placement
+        - `section_type` (str, optional): Canonical section id for planner/generation placement
         - `file_path` (str, optional): Path to data file (CSV, MD, TXT)
         - `content` (str, optional): Inline data in any readable format
         - `wide` (bool): If True, use table* for double-column spanning
@@ -143,6 +149,7 @@ class TableSpec(BaseModel):
     caption: str                         # Table caption
     description: str = ""                # Helps Writer understand/reference
     section: str = ""                    # Suggested section placement
+    section_type: Optional[str] = None    # Canonical section placement
     
     # Source (choose one, or auto_generate)
     file_path: Optional[str] = None      # "data/results.csv" (CSV, MD, TXT)
@@ -154,6 +161,10 @@ class TableSpec(BaseModel):
     # Future: auto-generation
     auto_generate: bool = False          # Mark for future auto-generation
     data_source: Optional[str] = None    # Metadata field to extract from
+    semantic_role: str = ""              # result_table, summary_table, etc.
+    caption_mode: str = "locked"         # locked preserves manifest factual content
+    data_hash: str = ""                  # Provenance hash for empirical artifacts
+    code_hash: str = ""                  # Provenance hash for empirical artifacts
 
 
 class PaperMetaData(BaseModel):
@@ -210,6 +221,8 @@ class PaperMetaData(BaseModel):
     enable_figure_supplementation: bool = False
     # Root folder for resolving relative figure/table paths in downstream generation
     materials_root: Optional[str] = None
+    figures_manifest: Optional[str] = None
+    artifact_manifest_path: Optional[str] = None
     code_repository: Optional[CodeRepositorySpec] = None
     export_prompt_traces: bool = False
 
@@ -317,8 +330,20 @@ class PaperGenerationRequest(BaseModel):
     enable_figure_supplementation: bool = False
     # Root folder for resolving relative figure/table paths in downstream generation
     materials_root: Optional[str] = None
+    figures_manifest: Optional[str] = None
+    artifact_manifest_path: Optional[str] = None
     code_repository: Optional[CodeRepositorySpec] = None
     export_prompt_traces: bool = False
+
+    # Economics and finance fields (optional; preserved when requests come through the API)
+    venue: Optional[str] = None
+    empirical_strategy: Optional[str] = None
+    results: Optional[str] = None
+    robustness: Optional[str] = None
+    institutional_background: Optional[str] = None
+    theory_or_model: Optional[str] = None
+    mechanisms: Optional[str] = None
+    heterogeneity: Optional[str] = None
     
     # Template and style
     template_path: Optional[str] = None      # Path to .zip template file
@@ -354,7 +379,7 @@ class PaperGenerationRequest(BaseModel):
     
     def to_metadata(self) -> PaperMetaData:
         """Convert request to PaperMetaData"""
-        return PaperMetaData(
+        metadata = PaperMetaData(
             title=self.title,
             idea_hypothesis=self.idea_hypothesis,
             method=self.method,
@@ -364,13 +389,29 @@ class PaperGenerationRequest(BaseModel):
             template_path=self.template_path,
             style_guide=self.style_guide,
             target_pages=self.target_pages,
+            venue=self.venue,
+            empirical_strategy=self.empirical_strategy,
+            results=self.results,
+            robustness=self.robustness,
+            institutional_background=self.institutional_background,
+            theory_or_model=self.theory_or_model,
+            mechanisms=self.mechanisms,
+            heterogeneity=self.heterogeneity,
             figures=self.figures,
             tables=self.tables,
             enable_figure_supplementation=self.enable_figure_supplementation,
             materials_root=self.materials_root,
+            figures_manifest=self.figures_manifest,
+            artifact_manifest_path=self.artifact_manifest_path,
             code_repository=self.code_repository,
             export_prompt_traces=self.export_prompt_traces,
         )
+        manifest_path = self.artifact_manifest_path or self.figures_manifest
+        if manifest_path:
+            from .artifact_manifest import append_manifest_artifacts_to_metadata
+
+            append_manifest_artifacts_to_metadata(metadata, manifest_path)
+        return metadata
 
 
 class SectionResult(BaseModel):

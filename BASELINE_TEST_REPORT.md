@@ -46,6 +46,8 @@ pytest tests/test_econ_section_prompt_style.py -q
 pytest tests/test_execute_generation_passes_content_brief.py -q
 pytest tests/test_assembly_order_econ.py -q
 pytest tests/test_venue_abstract_limits.py tests/test_jfe_anonymous_output.py tests/test_qje_word_count_placeholder.py -q
+pytest tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py tests/test_manifest_to_figure_specs.py tests/test_manifest_to_table_specs.py tests/test_no_autonomous_result_figures.py tests/test_file_backed_result_figure_does_not_use_dreamer.py tests/test_result_caption_locked.py tests/test_minimal_econ_finance_fixtures.py -q
+pytest tests/test_table_direct_injection.py tests/test_figure_path_and_conclusion.py tests/test_table_visual_preview.py tests/test_smart_caption_writer.py tests/test_metadata_router_contracts.py tests/test_metadata_econ_fields.py tests/test_document_input_econ_constraints.py -q
 pytest -m "not live_llm and not latex and not slow" -q
 ```
 
@@ -72,6 +74,8 @@ pytest -m "not live_llm and not latex and not slow" -q
 - `tests/test_execute_generation_passes_content_brief.py`: `3 passed`
 - `tests/test_assembly_order_econ.py`: `4 passed`
 - `tests/test_venue_abstract_limits.py tests/test_jfe_anonymous_output.py tests/test_qje_word_count_placeholder.py`: `5 passed`
+- `tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py tests/test_manifest_to_figure_specs.py tests/test_manifest_to_table_specs.py tests/test_no_autonomous_result_figures.py tests/test_file_backed_result_figure_does_not_use_dreamer.py tests/test_result_caption_locked.py tests/test_minimal_econ_finance_fixtures.py`: `20 passed`
+- `tests/test_table_direct_injection.py tests/test_figure_path_and_conclusion.py tests/test_table_visual_preview.py tests/test_smart_caption_writer.py tests/test_metadata_router_contracts.py tests/test_metadata_econ_fields.py tests/test_document_input_econ_constraints.py`: `136 passed, 2 deselected`
 - Full fast suite now runs to completion without collection errors.
 
 ## Full Fast Suite Baseline
@@ -85,7 +89,7 @@ pytest -m "not live_llm and not latex and not slow" -q
 Result:
 
 ```text
-6 failed, 752 passed, 6 skipped, 4 deselected
+6 failed, 769 passed, 6 skipped, 4 deselected
 ```
 
 The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
@@ -135,3 +139,14 @@ The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
 - Fast suite excludes tests that require pdflatex.
 - Remaining failures are recorded and attributable to missing repository assets,
   not to live LLM, LaTeX, or local PDF access.
+
+## P5 Artifact Manifest Changes Applied
+
+- Added econ/finance artifact manifest v1 validation and normalization.
+- Manifest artifacts are resolved under `materials_root`, checked for path
+  traversal, extension whitelist, missing files, and POSIX-like LaTeX paths.
+- Added file-backed manifest adapters for `FigureSpec` and `TableSpec`.
+- Added `figures_manifest` / `artifact_manifest_path` request support.
+- For empirical result figures, `data_visualization` / `result_figure`
+  artifacts must be file-backed; autonomous Dreamer generation is rejected.
+- Added locked caption/provenance fields on figures and tables.

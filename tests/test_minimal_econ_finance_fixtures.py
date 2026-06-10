@@ -6,6 +6,8 @@ from pathlib import Path
 
 import yaml
 
+from src.agents.metadata_agent.artifact_manifest import MANIFEST_VERSION
+
 
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED_REQUEST_FIELDS = {
@@ -40,7 +42,7 @@ def test_minimal_aer_request_and_manifest_parse() -> None:
     assert request["compile_pdf"] is False
 
     manifest = _load_manifest(request)
-    assert manifest["version"] == 1
+    assert manifest["version"] == MANIFEST_VERSION
     assert manifest["figures"]
     assert manifest["tables"] == []
 
@@ -53,7 +55,7 @@ def test_minimal_jfe_request_and_manifest_parse() -> None:
     assert request["compile_pdf"] is False
 
     manifest = _load_manifest(request)
-    assert manifest["version"] == 1
+    assert manifest["version"] == MANIFEST_VERSION
     assert manifest["figures"]
     assert manifest["tables"] == []
 

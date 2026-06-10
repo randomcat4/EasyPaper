@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .models import FigureSpec, PaperMetaData
+from .metadata_utils import is_empirical_result_figure
 
 TARGET_TYPES = (
     "infograph",
@@ -378,6 +379,16 @@ async def preprocess_generated_figures(
             if fig.auto_generate:
                 fig.auto_generate = False
             continue
+        if is_empirical_result_figure(fig):
+            if fig.auto_generate:
+                raise FigureGenerationError(
+                    f"Autonomous generation is forbidden for empirical result figure {fig.id}. "
+                    "Provide a real file_path in the artifact manifest."
+                )
+            if not fig.file_path:
+                raise FigureGenerationError(
+                    f"Empirical result figure {fig.id} requires a real file_path."
+                )
         if not fig.auto_generate:
             continue
 

@@ -10,6 +10,40 @@ from typing import Any, Dict, List
 
 from ..shared.asset_paths import format_resolution_error, resolve_asset_path
 
+_EMPIRICAL_RESULT_ROLES = {
+    "result",
+    "results",
+    "result_figure",
+    "result_plot",
+    "result_table",
+    "empirical_result",
+    "empirical_results",
+    "data_result",
+}
+
+
+def _norm_role(value: Any) -> str:
+    return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def is_empirical_result_figure(fig: Any) -> bool:
+    """
+    Return True for figures that must be backed by a real empirical artifact.
+    """
+    target_type = _norm_role(getattr(fig, "target_type", None))
+    semantic_role = _norm_role(getattr(fig, "semantic_role", ""))
+    section_type = _norm_role(
+        getattr(fig, "section_type", None) or getattr(fig, "section", "")
+    )
+    return (
+        target_type == "data_visualization"
+        or semantic_role in _EMPIRICAL_RESULT_ROLES
+        or (
+            section_type in {"result", "results", "robustness"}
+            and semantic_role in {"", "result_figure", "result_plot"}
+        )
+    )
+
 
 def merge_usage_reports(plan_report: dict, gen_report: dict) -> dict:
     """
@@ -93,6 +127,15 @@ def validate_file_paths(metadata: "PaperMetaData") -> List[str]:
     base_path = getattr(metadata, "materials_root", None) or os.getcwd()
 
     for fig in metadata.figures:
+        if is_empirical_result_figure(fig) and fig.auto_generate and not fig.file_path:
+            errors.append(
+                f"Empirical result figure {fig.id} must be file-backed; "
+                "autonomous data visualization is forbidden"
+            )
+            continue
+        if is_empirical_result_figure(fig) and not fig.file_path:
+            errors.append(f"Empirical result figure {fig.id} requires file_path")
+            continue
         if fig.auto_generate:
             continue
         if fig.file_path:
@@ -147,6 +190,13 @@ def resolve_direct_metadata_paths(raw: Dict[str, Any], base: Path, repo: Path) -
         base_tpl = (base / tpl).resolve()
         repo_tpl = (repo / tpl).resolve()
         raw["template_path"] = str(base_tpl if base_tpl.is_file() else repo_tpl)
+
+    for manifest_key in ("figures_manifest", "artifact_manifest_path"):
+        manifest = raw.get(manifest_key)
+        if manifest and not Path(manifest).is_absolute():
+            base_manifest = (base / manifest).resolve()
+            repo_manifest = (repo / manifest).resolve()
+            raw[manifest_key] = str(base_manifest if base_manifest.is_file() else repo_manifest)
 
     out_dir = raw.get("output_dir")
     if out_dir and not Path(out_dir).is_absolute():
