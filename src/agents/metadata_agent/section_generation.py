@@ -14,7 +14,14 @@ from ..shared.prompt_compiler import (
 )
 from ..shared.reference_pool import ReferencePool
 from ..shared.session_memory import SessionMemory
-from .models import FigureSpec, PaperMetaData, SectionResult, TableSpec
+from .models import (
+    BODY_SECTION_SOURCES,
+    INTRODUCTION_SOURCES,
+    FigureSpec,
+    PaperMetaData,
+    SectionResult,
+    TableSpec,
+)
 
 
 def _figures_visible_to_section(
@@ -103,6 +110,85 @@ def sanitize_synthesis_content(
     return content
 
 
+def _brief_value(content_brief: Optional[Dict[str, str]], key: str) -> str:
+    if not isinstance(content_brief, dict):
+        return ""
+    value = content_brief.get(key)
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _ordered_unique_sources(*groups: List[str]) -> List[str]:
+    sources: List[str] = []
+    for group in groups:
+        for source in group or []:
+            source = str(source or "").strip()
+            if source and source not in sources:
+                sources.append(source)
+    return sources
+
+
+def _section_sources(section_type: str, section_plan) -> tuple[List[str], List[str]]:
+    plan_sources = list(getattr(section_plan, "content_sources", []) or [])
+    if section_type == "introduction":
+        fallback_sources = INTRODUCTION_SOURCES
+    else:
+        fallback_sources = BODY_SECTION_SOURCES.get(section_type, [])
+    return plan_sources, list(fallback_sources)
+
+
+def resolve_section_content(
+    section_type: str,
+    section_plan,
+    metadata: PaperMetaData,
+    content_brief: Optional[Dict[str, str]] = None,
+) -> Dict[str, str]:
+    """Resolve writing inputs for a section from content_brief, then metadata."""
+    direct = _brief_value(content_brief, section_type)
+    if direct:
+        return {section_type: direct}
+
+    plan_sources, fallback_sources = _section_sources(section_type, section_plan)
+    for source_group in (plan_sources, fallback_sources):
+        resolved: Dict[str, str] = {}
+        for source in source_group:
+            if source == "references":
+                continue
+            value = _brief_value(content_brief, source)
+            if value:
+                resolved[source] = value
+        if resolved:
+            return resolved
+
+    resolved = {}
+    for source in _ordered_unique_sources(plan_sources, fallback_sources):
+        if source == "references":
+            continue
+        value = getattr(metadata, source, None)
+        if value:
+            resolved[source] = str(value)
+    if resolved:
+        return resolved
+
+    method = getattr(metadata, "method", "") or ""
+    if method:
+        return {"method": str(method)}
+    idea = getattr(metadata, "idea_hypothesis", "") or ""
+    if idea:
+        return {"idea_hypothesis": str(idea)}
+    return {}
+
+
+def format_section_content_for_prompt(section_content: Dict[str, str]) -> str:
+    parts = []
+    for source, value in section_content.items():
+        if value:
+            label = source.replace("_", " ").title()
+            parts.append(f"### {label}\n{value}")
+    return "\n\n".join(parts)
+
+
 async def generate_introduction_section(
     *,
     metadata: PaperMetaData,
@@ -123,9 +209,16 @@ async def generate_introduction_section(
     format_research_context_for_prompt_fn,
     get_active_skills_fn,
     generate_section_decomposed_fn,
+    content_brief: Optional[Dict[str, str]] = None,
     effective_style_guide: Optional[str] = None,
 ) -> SectionResult:
     style_guide = effective_style_guide or metadata.style_guide
+    intro_content = resolve_section_content(
+        "introduction",
+        section_plan,
+        metadata,
+        content_brief,
+    )
     intro_runtime_evidence = retrieve_runtime_code_evidence_fn(
         code_context=code_context,
         section_type="introduction",
@@ -145,10 +238,18 @@ async def generate_introduction_section(
     )
     prompt = compile_introduction_prompt(
         paper_title=metadata.title,
-        idea_hypothesis=metadata.idea_hypothesis,
-        method_summary=metadata.method,
-        data_summary=metadata.data,
-        experiments_summary=metadata.experiments,
+        idea_hypothesis=(
+            intro_content.get("introduction")
+            or intro_content.get("idea_hypothesis")
+            or metadata.idea_hypothesis
+        ),
+        method_summary=intro_content.get("method") or metadata.method,
+        data_summary=intro_content.get("data") or metadata.data,
+        experiments_summary=(
+            intro_content.get("experiments")
+            or intro_content.get("results")
+            or metadata.experiments
+        ),
         references=ref_pool.citable_refs("introduction"),
         style_guide=style_guide,
         section_plan=section_plan,
@@ -224,6 +325,7 @@ async def generate_body_section(
     format_research_context_for_prompt_fn,
     get_active_skills_fn,
     generate_section_decomposed_fn,
+    content_brief: Optional[Dict[str, str]] = None,
     effective_style_guide: Optional[str] = None,
 ) -> SectionResult:
     style_guide = effective_style_guide or metadata.style_guide
@@ -232,21 +334,13 @@ async def generate_body_section(
         if section_plan and section_plan.section_title
         else section_type.replace("_", " ").title()
     )
-    if section_plan and section_plan.content_sources:
-        sources = section_plan.content_sources
-    else:
-        from .models import BODY_SECTION_SOURCES
-
-        sources = BODY_SECTION_SOURCES.get(section_type, [])
-
-    content_parts = []
-    for source in sources:
-        if source == "references":
-            continue
-        value = getattr(metadata, source, "")
-        if value:
-            content_parts.append(f"### {source.title()}\n{value}")
-    metadata_content = "\n\n".join(content_parts) if content_parts else metadata.method
+    section_content = resolve_section_content(
+        section_type,
+        section_plan,
+        metadata,
+        content_brief,
+    )
+    metadata_content = format_section_content_for_prompt(section_content)
 
     memory_context = memory.get_writing_context(section_type) if memory else ""
     runtime_evidence = retrieve_runtime_code_evidence_fn(

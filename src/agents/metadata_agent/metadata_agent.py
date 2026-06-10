@@ -2137,6 +2137,7 @@ class MetaDataAgent(ReActAgent):
         evidence_dag: Optional[EvidenceDAG] = None,
         template_guide: Optional[TemplateWriterGuide] = None,
         exemplar_guidance: Optional[str] = None,
+        content_brief: Optional[Dict[str, str]] = None,
         emitter: Optional[ProgressEmitter] = None,
     ) -> SectionResult:
         try:
@@ -2159,6 +2160,7 @@ class MetaDataAgent(ReActAgent):
                 format_research_context_for_prompt_fn=self._format_research_context_for_prompt,
                 get_active_skills_fn=self._get_active_skills,
                 generate_section_decomposed_fn=self._generate_section_decomposed,
+                content_brief=content_brief,
                 effective_style_guide=self._effective_style_guide(metadata),
             )
         except Exception as e:
@@ -2191,6 +2193,7 @@ class MetaDataAgent(ReActAgent):
         template_guide: Optional[TemplateWriterGuide] = None,
         emitter: Optional[ProgressEmitter] = None,
         exemplar_guidance: Optional[str] = None,
+        content_brief: Optional[Dict[str, str]] = None,
     ) -> SectionResult:
         try:
             return await generate_body_section(
@@ -2216,6 +2219,7 @@ class MetaDataAgent(ReActAgent):
                 format_research_context_for_prompt_fn=self._format_research_context_for_prompt,
                 get_active_skills_fn=self._get_active_skills,
                 generate_section_decomposed_fn=self._generate_section_decomposed,
+                content_brief=content_brief,
                 effective_style_guide=self._effective_style_guide(metadata),
             )
         except Exception as e:
