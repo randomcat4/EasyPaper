@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "materials_root": "examples/econ/artifacts",
+  "figures": [
+    {
+      "id": "fig:event_study_main",
+      "title": "Event Study Estimates",
+      "path": "figures/event_study_main.pdf",
+      "section": "results",
+      "caption": "Event-study estimates around state minimum wage changes.",
+      "type": "event_study"
+    }
+  ],
+  "tables": []
+}
