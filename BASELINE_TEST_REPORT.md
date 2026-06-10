@@ -48,6 +48,9 @@ pytest tests/test_assembly_order_econ.py -q
 pytest tests/test_venue_abstract_limits.py tests/test_jfe_anonymous_output.py tests/test_qje_word_count_placeholder.py -q
 pytest tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py tests/test_manifest_to_figure_specs.py tests/test_manifest_to_table_specs.py tests/test_no_autonomous_result_figures.py tests/test_file_backed_result_figure_does_not_use_dreamer.py tests/test_result_caption_locked.py tests/test_minimal_econ_finance_fixtures.py -q
 pytest tests/test_table_direct_injection.py tests/test_figure_path_and_conclusion.py tests/test_table_visual_preview.py tests/test_smart_caption_writer.py tests/test_metadata_router_contracts.py tests/test_metadata_econ_fields.py tests/test_document_input_econ_constraints.py -q
+pytest tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py -q
+pytest tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py tests/test_manifest_to_figure_specs.py tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py -q
+python scripts/run_econ_paper.py examples/econ/aer_minimal_request.yaml --out outputs/aer_minimal_mock --mock-llm --no-pdf
 pytest -m "not live_llm and not latex and not slow" -q
 ```
 
@@ -76,6 +79,11 @@ pytest -m "not live_llm and not latex and not slow" -q
 - `tests/test_venue_abstract_limits.py tests/test_jfe_anonymous_output.py tests/test_qje_word_count_placeholder.py`: `5 passed`
 - `tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py tests/test_manifest_to_figure_specs.py tests/test_manifest_to_table_specs.py tests/test_no_autonomous_result_figures.py tests/test_file_backed_result_figure_does_not_use_dreamer.py tests/test_result_caption_locked.py tests/test_minimal_econ_finance_fixtures.py`: `20 passed`
 - `tests/test_table_direct_injection.py tests/test_figure_path_and_conclusion.py tests/test_table_visual_preview.py tests/test_smart_caption_writer.py tests/test_metadata_router_contracts.py tests/test_metadata_econ_fields.py tests/test_document_input_econ_constraints.py`: `136 passed, 2 deselected`
+- `tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py`: `7 passed`
+- `tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py tests/test_manifest_to_figure_specs.py tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py`: `19 passed`
+- Mock runner smoke wrote `outputs/aer_minimal_mock/main.tex` plus
+  `events.jsonl`, `request.normalized.json`, `manifest.normalized.json`,
+  `config.redacted.yaml`, and `runner.summary.json`.
 - Full fast suite now runs to completion without collection errors.
 
 ## Full Fast Suite Baseline
@@ -89,7 +97,7 @@ pytest -m "not live_llm and not latex and not slow" -q
 Result:
 
 ```text
-6 failed, 769 passed, 6 skipped, 4 deselected
+6 failed, 776 passed, 6 skipped, 4 deselected
 ```
 
 The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
@@ -150,3 +158,15 @@ The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
 - For empirical result figures, `data_visualization` / `result_figure`
   artifacts must be file-backed; autonomous Dreamer generation is rejected.
 - Added locked caption/provenance fields on figures and tables.
+
+## P6 Standalone Runner Changes Applied
+
+- Added explicit OpenAI-compatible `AppConfig` builder for local runs.
+- All local runner agents receive the same explicit `model`, `base_url`, and
+  `api_key`; no implicit OpenAI official base URL fallback is used.
+- Added redacted config export so API keys never appear in saved audit config.
+- Added `scripts/run_econ_paper.py` with request YAML loading, manifest
+  validation, normalized request/manifest exports, `events.jsonl`, and mock
+  no-LLM execution.
+- Added `CODEX_TASKS.md` with common commands and construction rules.
+- Added `outputs/` to `.gitignore` for generated local runner artifacts.

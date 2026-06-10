@@ -8,6 +8,7 @@ MetaData Agent Models
 from pydantic import BaseModel, Field, model_validator
 from typing import Optional, List, Dict, Any
 from enum import Enum
+from pathlib import Path
 
 
 class OutputFormat(str, Enum):
@@ -410,7 +411,12 @@ class PaperGenerationRequest(BaseModel):
         if manifest_path:
             from .artifact_manifest import append_manifest_artifacts_to_metadata
 
-            append_manifest_artifacts_to_metadata(metadata, manifest_path)
+            repo_root = Path(__file__).resolve().parents[3]
+            append_manifest_artifacts_to_metadata(
+                metadata,
+                manifest_path,
+                repo_root=repo_root,
+            )
         return metadata
 
 
