@@ -122,6 +122,7 @@ from .planner_query_policy import build_seed_queries
 from .planner_sections import (
     decide_section_structure,
     enforce_section_structure_contracts,
+    normalize_constraints_required_sections,
     parse_paragraph_plans,
     plan_flat_paragraphs,
     plan_subsection_paragraphs,
@@ -619,6 +620,7 @@ class PlannerAgent(BaseAgent):
     _build_context_fallback_payload = staticmethod(build_context_fallback_payload)
     _parse_paragraph_plans = staticmethod(parse_paragraph_plans)
     _split_into_subsections = staticmethod(split_into_subsections)
+    _normalize_required_sections = staticmethod(normalize_constraints_required_sections)
 
     async def _generate_search_queries(
         self,
@@ -1421,6 +1423,7 @@ class PlannerAgent(BaseAgent):
         target_pages = request.target_pages or 10
         style_guide = request.style_guide or "DEFAULT"
         total_paragraphs = estimate_target_paragraphs(total_words)
+        required_sections = self._normalize_required_sections(request.constraints)
 
         reference_keys = self._extract_reference_keys(request.references)
         figure_info = self._format_figure_info(request.figures or [], figure_analyses)
@@ -1432,9 +1435,9 @@ class PlannerAgent(BaseAgent):
         )
 
         logger.info(
-            "planner.create_plan title=%s words=%d paragraphs=%d vlm=%s",
+            "planner.create_plan title=%s words=%d paragraphs=%d vlm=%s required_sections=%s",
             request.title[:30], total_words, total_paragraphs,
-            bool(figure_analyses or table_analyses),
+            bool(figure_analyses or table_analyses), required_sections,
         )
 
         # =============================================================

@@ -4,6 +4,7 @@ Section and subsection planning helpers for PlannerAgent.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List
 
 from .models import ParagraphPlan, ParagraphPresentation, SectionPlan, SubSectionPlan
@@ -25,6 +26,78 @@ STEP5B_SYSTEM = (
     "Generate a paragraph-level plan for one subsection within a paper section. "
     "Output ONLY a JSON object. No markdown, no explanation."
 )
+
+_REQUIRED_SECTION_ALIASES = {
+    "abstract": "abstract",
+    "introduction": "introduction",
+    "data": "data",
+    "empirical strategy": "empirical_strategy",
+    "identification strategy": "empirical_strategy",
+    "empirical design": "empirical_strategy",
+    "results": "results",
+    "main results": "results",
+    "robustness": "robustness",
+    "robustness checks": "robustness",
+    "conclusion": "conclusion",
+    "conclusions": "conclusion",
+    "institutional background": "institutional_background",
+    "theory": "theory_or_model",
+    "model": "theory_or_model",
+    "theory or model": "theory_or_model",
+    "mechanisms": "mechanisms",
+    "heterogeneity": "heterogeneity",
+    "appendix": "appendix",
+    "references": "references",
+}
+
+
+def _required_section_lookup_key(name: str) -> str:
+    return " ".join(
+        re.sub(r"[_\-]+", " ", str(name or "").strip().lower()).split()
+    )
+
+
+def normalize_required_section_name(name: str) -> str:
+    """Normalize venue-required section display names to canonical section ids."""
+    key = _required_section_lookup_key(name)
+    if key in _REQUIRED_SECTION_ALIASES:
+        return _REQUIRED_SECTION_ALIASES[key]
+    return re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_")
+
+
+def normalize_required_section_names(names: Any) -> List[str]:
+    """Normalize and deduplicate required section names while preserving order."""
+    if not isinstance(names, list):
+        return []
+
+    normalized: List[str] = []
+    seen: set[str] = set()
+    for name in names:
+        section_id = normalize_required_section_name(str(name))
+        if section_id and section_id not in seen:
+            normalized.append(section_id)
+            seen.add(section_id)
+    return normalized
+
+
+def normalize_constraints_required_sections(constraints: Any) -> List[str]:
+    """Normalize required_sections on a constraints object or dict in place."""
+    if not constraints:
+        return []
+
+    if isinstance(constraints, dict):
+        normalized = normalize_required_section_names(
+            constraints.get("required_sections", [])
+        )
+        constraints["required_sections"] = normalized
+        return normalized
+
+    normalized = normalize_required_section_names(
+        getattr(constraints, "required_sections", [])
+    )
+    if hasattr(constraints, "required_sections"):
+        constraints.required_sections = normalized
+    return normalized
 
 
 def _is_intro_like_section(section: SectionPlan) -> bool:
