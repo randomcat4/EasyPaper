@@ -23,6 +23,38 @@ from .models import (
     TableSpec,
 )
 
+ECON_FINANCE_SECTION_TYPES = {
+    "data",
+    "empirical_strategy",
+    "results",
+    "robustness",
+    "institutional_background",
+    "theory_or_model",
+    "mechanisms",
+    "heterogeneity",
+}
+
+ECON_FINANCE_STYLE_HINTS = {
+    "aer",
+    "american-economic-review",
+    "qje",
+    "quarterly-journal-of-economics",
+    "jfe",
+    "journal-of-financial-economics",
+    "economic",
+    "economics",
+    "finance",
+    "financial",
+}
+
+ECON_FINANCE_WRITING_RULES = """## Economics/Finance Writing Rules
+- Prefer terms: identification, empirical strategy, estimating equation, treatment, control group, fixed effects, standard errors, robustness checks.
+- Avoid ML paper terms unless explicitly relevant: benchmark, ablation, architecture, pipeline, SOTA, model performance.
+- Do not invent coefficient magnitudes, p-values, standard errors, confidence intervals, sample sizes, or data sources.
+- If numerical result details are absent, describe results qualitatively and mark the limitation.
+- Results section must distinguish baseline estimates from robustness checks.
+- Robustness section must not introduce new main findings."""
+
 
 def _figures_visible_to_section(
     figures: Optional[List[FigureSpec]],
@@ -189,6 +221,27 @@ def format_section_content_for_prompt(section_content: Dict[str, str]) -> str:
     return "\n\n".join(parts)
 
 
+def is_econ_finance_writing_context(
+    section_type: str,
+    style_guide: Optional[str],
+) -> bool:
+    style = str(style_guide or "").strip().lower().replace(" ", "-")
+    return (
+        section_type in ECON_FINANCE_SECTION_TYPES
+        or any(hint in style for hint in ECON_FINANCE_STYLE_HINTS)
+    )
+
+
+def append_econ_finance_writing_rules(
+    prompt: str,
+    section_type: str,
+    style_guide: Optional[str],
+) -> str:
+    if not is_econ_finance_writing_context(section_type, style_guide):
+        return prompt
+    return f"{prompt}\n\n{ECON_FINANCE_WRITING_RULES}"
+
+
 async def generate_introduction_section(
     *,
     metadata: PaperMetaData,
@@ -265,6 +318,7 @@ async def generate_introduction_section(
         template_guide=template_guide,
         exemplar_guidance=exemplar_guidance or None,
     )
+    prompt = append_econ_finance_writing_rules(prompt, "introduction", style_guide)
     append_prompt_trace(
         prompt_traces,
         section_type="introduction",
@@ -383,6 +437,7 @@ async def generate_body_section(
         template_guide=template_guide,
         exemplar_guidance=exemplar_guidance or None,
     )
+    prompt = append_econ_finance_writing_rules(prompt, section_type, style_guide)
     append_prompt_trace(
         prompt_traces,
         section_type=section_type,
