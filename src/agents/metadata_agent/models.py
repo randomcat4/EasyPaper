@@ -708,6 +708,14 @@ BODY_SECTION_SOURCES: Dict[str, List[str]] = {
     "experiment": ["data", "experiments"],
     "result": ["experiments"],
     "discussion": ["experiments"],
+    "data": ["data"],
+    "empirical_strategy": ["empirical_strategy", "method", "data"],
+    "results": ["results", "experiments", "data"],
+    "robustness": ["robustness", "experiments", "method"],
+    "institutional_background": ["institutional_background", "idea_hypothesis"],
+    "theory_or_model": ["theory_or_model", "method"],
+    "mechanisms": ["mechanisms", "results"],
+    "heterogeneity": ["heterogeneity", "results", "data"],
 }
 
 SYNTHESIS_SECTIONS = ["abstract", "conclusion"]
