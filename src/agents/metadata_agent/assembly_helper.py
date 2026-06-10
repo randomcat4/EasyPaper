@@ -4,7 +4,7 @@ Paper assembly and discovered-reference merge helpers for MetaDataAgent.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 from ..shared.reference_pool import ReferencePool
 
@@ -18,6 +18,8 @@ def assemble_paper(
     escape_latex_fn,
     fix_latex_references_fn,
     validate_and_fix_citations_fn,
+    section_order: Optional[List[str]] = None,
+    section_titles: Optional[Dict[str, str]] = None,
 ) -> str:
     latex = r"""\documentclass[11pt]{article}
 \usepackage[utf8]{inputenc}
@@ -57,14 +59,30 @@ def assemble_paper(
         "discussion": "Discussion",
         "conclusion": "Conclusion",
     }
-    section_order = [s for s in _default_order if s in sections]
-    for s in sections:
-        if s != "abstract" and s not in section_order:
-            section_order.append(s)
+    titles = dict(_default_titles)
+    titles.update(section_titles or {})
+    if section_order:
+        ordered_sections = [
+            section_type
+            for section_type in section_order
+            if section_type != "abstract" and section_type in sections
+        ]
+        for s in sections:
+            if (
+                s != "abstract"
+                and s not in ordered_sections
+                and s not in _default_order
+            ):
+                ordered_sections.append(s)
+    else:
+        ordered_sections = [s for s in _default_order if s in sections]
+        for s in sections:
+            if s != "abstract" and s not in ordered_sections:
+                ordered_sections.append(s)
 
-    for section_type in section_order:
+    for section_type in ordered_sections:
         if section_type in sections and sections[section_type]:
-            sec_title = _default_titles.get(section_type, section_type.replace("_", " ").title())
+            sec_title = titles.get(section_type, section_type.replace("_", " ").title())
             latex += f"\\section{{{sec_title}}}\n"
             content = re.sub(r'\\section\*?\s*\{[^}]*\}\s*(?:\\label\{[^}]*\}\s*)?', '', sections[section_type])
             content = fix_latex_references_fn(content)
