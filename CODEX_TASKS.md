@@ -46,6 +46,7 @@ The runner writes:
 events.jsonl
 request.normalized.json
 manifest.normalized.json
+venue.normalized.json
 config.redacted.yaml
 runner.summary.json
 main.tex

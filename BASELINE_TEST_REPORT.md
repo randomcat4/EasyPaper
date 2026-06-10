@@ -51,7 +51,11 @@ pytest tests/test_table_direct_injection.py tests/test_figure_path_and_conclusio
 pytest tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py -q
 pytest tests/test_easypaper_app_config_builder.py tests/test_run_econ_paper_script.py tests/test_manifest_to_figure_specs.py tests/test_artifact_manifest_v1.py tests/test_artifact_path_validation.py -q
 pytest tests/test_document_input_econ_constraints.py tests/test_orchestrator_passes_econ_constraints.py tests/test_planner_required_sections.py tests/test_econ_section_generation_content_brief.py tests/test_assembly_order_econ.py tests/test_no_autonomous_result_figures.py -q
+pytest tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py -q
+pytest tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py tests/test_easypaper_app_config_builder.py tests/test_artifact_manifest_v1.py tests/test_no_autonomous_result_figures.py -q
 python scripts/run_econ_paper.py examples/econ/aer_minimal_request.yaml --out outputs/aer_minimal_mock --mock-llm --no-pdf
+python scripts/run_econ_paper.py examples/econ/aer_minimal_request.yaml --out outputs/aer_minimal --mock-llm --no-pdf
+python scripts/run_econ_paper.py examples/finance/jfe_minimal_request.yaml --out outputs/jfe_minimal --mock-llm --no-pdf
 pytest -m "not live_llm and not latex and not slow" -q
 ```
 
@@ -88,9 +92,15 @@ pytest -m "not live_llm and not latex and not slow" -q
   `test_econ_section_generation_content_brief.py`,
   `test_assembly_order_econ.py`, `test_no_autonomous_result_figures.py`):
   `24 passed`
+- `tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py`: `5 passed`
+- `tests/test_run_econ_paper_script.py tests/test_minimal_poc_runner_outputs.py tests/test_easypaper_app_config_builder.py tests/test_artifact_manifest_v1.py tests/test_no_autonomous_result_figures.py`: `15 passed`
 - Mock runner smoke wrote `outputs/aer_minimal_mock/main.tex` plus
   `events.jsonl`, `request.normalized.json`, `manifest.normalized.json`,
   `config.redacted.yaml`, and `runner.summary.json`.
+- AER/JFE PoC mock runner smoke wrote `outputs/aer_minimal/main.tex` and
+  `outputs/jfe_minimal/main.tex`; checks confirmed required sections,
+  file-backed result figure placement, JFE venue hints, and no `sk-*` pattern
+  in outputs.
 - Full fast suite now runs to completion without collection errors.
 
 ## Full Fast Suite Baseline
@@ -104,7 +114,7 @@ pytest -m "not live_llm and not latex and not slow" -q
 Result:
 
 ```text
-6 failed, 776 passed, 6 skipped, 4 deselected
+6 failed, 778 passed, 6 skipped, 4 deselected
 ```
 
 The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
@@ -184,3 +194,13 @@ The 4 deselected tests are marker-excluded live/LaTeX/slow tests.
 - Added the core econ invariant suite command to `CODEX_TASKS.md`.
 - Core econ invariant suite passes locally.
 - Fast suite remains at the recorded baseline failure set only.
+
+## P8 Minimal PoC Changes Applied
+
+- Mock runner now emits a structure-correct economics/finance draft using
+  venue required sections.
+- Mock output includes file-backed figures in their manifest sections.
+- Runner writes `venue.normalized.json` for venue metadata checks.
+- Added AER/JFE minimal PoC tests covering required sections, no legacy
+  Experiment section, result figure placement, JFE anonymous/double-spacing/
+  minimum-font hints, and output secret-pattern checks.

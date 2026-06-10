@@ -102,8 +102,9 @@ async def test_mock_llm_request_parse_writes_normalized_artifacts(tmp_path):
     assert (out / "events.jsonl").is_file()
     assert (out / "request.normalized.json").is_file()
     assert (out / "manifest.normalized.json").is_file()
+    assert (out / "venue.normalized.json").is_file()
     assert (out / "config.redacted.yaml").is_file()
-    assert "Mock EasyPaper run" in Path(summary["main_tex"]).read_text(encoding="utf-8")
+    assert "\\section{Introduction}" in Path(summary["main_tex"]).read_text(encoding="utf-8")
     normalized = json.loads((out / "manifest.normalized.json").read_text(encoding="utf-8"))
     assert normalized["figures"][0]["section"] == "results"
 
