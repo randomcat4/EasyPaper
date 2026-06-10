@@ -1347,6 +1347,12 @@ class MetaDataAgent(ReActAgent):
         # Reconstruct state from PlanResult
         metadata = PaperMetaData(**plan_result.metadata_input)
         effective_style_guide = self._effective_style_guide(metadata)
+        venue_config = self._effective_venue_config(
+            style_guide=getattr(metadata, "style_guide", None),
+            venue=getattr(metadata, "venue", None),
+        )
+        document_input = metadata.to_document_input(venue_config=venue_config)
+        content_brief = document_input.content_brief
         ref_pool = ReferencePool.from_dict(plan_result.ref_pool_snapshot)
         template_path = plan_result.template_path
         target_pages = plan_result.target_pages
@@ -1463,6 +1469,7 @@ class MetaDataAgent(ReActAgent):
                 prompt_traces=prompt_traces, memory=memory, evidence_dag=evidence_dag,
                 template_guide=template_guide,
                 exemplar_guidance=_ExemplarAnalyzerCls.format_for_prompt(_exemplar_analysis, "introduction"),
+                content_brief=content_brief,
             )
             sections_results.append(intro_result)
             print(f"[MetaDataAgent] After introduction: {ref_pool.summary()}")
@@ -1522,6 +1529,7 @@ class MetaDataAgent(ReActAgent):
                         prompt_traces=prompt_traces, memory=memory, evidence_dag=evidence_dag,
                         emitter=emitter, template_guide=template_guide,
                         exemplar_guidance=_ExemplarAnalyzerCls.format_for_prompt(_exemplar_analysis, section_type),
+                        content_brief=content_brief,
                     )
                 except Exception as e:
                     result = SectionResult(section_type=section_type, status="error", error=str(e))
