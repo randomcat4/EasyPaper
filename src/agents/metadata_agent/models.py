@@ -219,7 +219,7 @@ class PaperMetaData(BaseModel):
     # Exemplar paper (optional, user-provided path to PDF)
     exemplar_paper_path: Optional[str] = None
 
-    def to_document_input(self) -> "DocumentInput":
+    def to_document_input(self, venue_config: Optional[Dict[str, Any]] = None) -> "DocumentInput":
         """
         Convert paper-specific metadata to the generic DocumentInput interface.
         - **Description**:
@@ -232,20 +232,43 @@ class PaperMetaData(BaseModel):
         """
         from ...models.document_spec import DocumentInput, GenerationConstraints
 
+        venue_config = venue_config or {}
+        max_pages = (
+            self.target_pages
+            if self.target_pages is not None
+            else venue_config.get("page_limit")
+        )
+        style_guide = self.style_guide or venue_config.get("name")
+
         constraints = GenerationConstraints(
-            max_pages=self.target_pages,
-            style_guide=self.style_guide,
+            max_pages=max_pages,
+            style_guide=style_guide,
             output_format="latex",
             citation_format="bibtex",
+            required_sections=list(venue_config.get("required_sections") or []),
         )
+        content_brief = {
+            "introduction": self.idea_hypothesis or "",
+            "data": self.data or "",
+            "empirical_strategy": self.empirical_strategy or self.method or "",
+            "results": self.results or self.experiments or "",
+            "robustness": self.robustness or "",
+            "conclusion": self.idea_hypothesis or self.results or "",
+            "idea_hypothesis": self.idea_hypothesis or "",
+            "method": self.method or self.empirical_strategy or "",
+            "experiments": self.experiments or self.results or "",
+        }
+        for key in (
+            "institutional_background",
+            "theory_or_model",
+            "mechanisms",
+            "heterogeneity",
+        ):
+            content_brief[key] = getattr(self, key) or ""
+
         return DocumentInput(
             title=self.title,
-            content_brief={
-                "idea_hypothesis": self.idea_hypothesis,
-                "method": self.method,
-                "data": self.data,
-                "experiments": self.experiments,
-            },
+            content_brief=content_brief,
             references=list(self.references),
             figures=[f.model_dump() for f in self.figures],
             tables=[t.model_dump() for t in self.tables],
