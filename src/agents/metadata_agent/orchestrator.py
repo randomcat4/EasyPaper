@@ -1426,6 +1426,16 @@ class ReviewOrchestrator:
         from ..shared.code_context import format_code_context_for_planner
 
         try:
+            venue_config = None
+            if hasattr(self.host, "_effective_venue_config"):
+                venue_config = self.host._effective_venue_config(
+                    style_guide=style_guide or getattr(metadata, "style_guide", None),
+                    venue=getattr(metadata, "venue", None),
+                )
+            document_input = metadata.to_document_input(venue_config=venue_config)
+            if document_input.constraints and style_guide and not document_input.constraints.style_guide:
+                document_input.constraints.style_guide = style_guide
+
             figures_info = []
             for fig in metadata.figures:
                 file_path = getattr(fig, "file_path", None) or ""
@@ -1481,8 +1491,10 @@ class ReviewOrchestrator:
                 } if code_context else None,
                 figures=[FigureInfo(**fi) for fi in figures_info],
                 tables=[TableInfo(**ti) for ti in tables_info],
-                target_pages=target_pages,
-                style_guide=style_guide,
+                target_pages=target_pages or document_input.constraints.max_pages,
+                style_guide=style_guide or document_input.constraints.style_guide,
+                content_brief=document_input.content_brief,
+                constraints=document_input.constraints,
             )
 
             paper_plan = await self.host._planner.create_plan(
