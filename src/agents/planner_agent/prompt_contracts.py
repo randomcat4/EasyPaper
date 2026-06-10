@@ -24,6 +24,10 @@ STEP1_STRUCTURE_USER = """Decide the structure for this paper:
 **Research Context**: {research_context_summary}
 **Code Assets**: {code_writing_assets_summary}
 
+{venue_required_sections_block}
+
+{content_brief_block}
+
 Output JSON:
 {{
   "paper_type": "empirical|theoretical|survey|position|system|benchmark",

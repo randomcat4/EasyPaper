@@ -142,6 +142,8 @@ from .planner_build import (
     analyze_tables,
     build_paper_plan,
     enforce_full_paper_plan_invariant,
+    format_content_brief_block,
+    format_venue_required_sections_block,
     normalize_full_paper_section_items,
 )
 
@@ -1424,6 +1426,13 @@ class PlannerAgent(BaseAgent):
         style_guide = request.style_guide or "DEFAULT"
         total_paragraphs = estimate_target_paragraphs(total_words)
         required_sections = self._normalize_required_sections(request.constraints)
+        venue_required_sections_block = format_venue_required_sections_block(
+            required_sections
+        )
+        content_brief_block = format_content_brief_block(
+            request.content_brief or {},
+            required_sections,
+        )
 
         reference_keys = self._extract_reference_keys(request.references)
         figure_info = self._format_figure_info(request.figures or [], figure_analyses)
@@ -1453,6 +1462,8 @@ class PlannerAgent(BaseAgent):
             target_pages=target_pages,
             research_context_summary=rc_summary,
             code_writing_assets_summary=code_summary,
+            venue_required_sections_block=venue_required_sections_block,
+            content_brief_block=content_brief_block,
         )
         structure = await self._llm_json_call(
             STEP1_STRUCTURE_SYSTEM, step1_prompt, "step1_structure",

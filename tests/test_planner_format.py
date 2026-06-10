@@ -6,6 +6,10 @@ Tests for planner research-context formatting helpers.
       'unhashable type: slice' errors
 """
 
+from src.agents.planner_agent.planner_build import (
+    format_content_brief_block,
+    format_venue_required_sections_block,
+)
 from src.agents.planner_agent.planner_context import format_research_context_for_planning
 
 
@@ -107,3 +111,26 @@ class TestFormatResearchContext:
         result = format_research_context_for_planning(ctx)
         assert "42" in result
         assert isinstance(result, str)
+
+
+class TestPlannerPromptFormatting:
+    def test_empty_required_sections_omit_venue_required_block(self):
+        assert format_venue_required_sections_block([]) == ""
+        assert format_venue_required_sections_block(None) == ""
+
+    def test_content_brief_orders_required_sections_first(self):
+        result = format_content_brief_block(
+            {
+                "results": "Main effects.",
+                "introduction": "Motivation.",
+                "appendix": "Extra tests.",
+            },
+            ["introduction", "results"],
+        )
+
+        assert result.splitlines() == [
+            "Content brief by section:",
+            "introduction: Motivation.",
+            "results: Main effects.",
+            "appendix: Extra tests.",
+        ]

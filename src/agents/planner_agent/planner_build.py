@@ -17,6 +17,7 @@ from .models import (
     WORDS_PER_SENTENCE,
     estimate_target_paragraphs,
 )
+from .planner_defaults import get_section_title
 from .planner_utils import normalize_code_focus, normalize_section_type_name
 
 
@@ -35,6 +36,54 @@ def _base_section_type(section_type: str) -> str:
         if suffix.isdigit():
             return normalize_section_type_name(prefix)
     return section_type
+
+
+def _truncate_prompt_value(value: Any, max_chars: int) -> str:
+    text = " ".join(str(value or "").split())
+    if len(text) <= max_chars:
+        return text
+    return text[: max_chars - 3].rstrip() + "..."
+
+
+def format_venue_required_sections_block(required_sections: List[str]) -> str:
+    if not required_sections:
+        return ""
+
+    section_lines = "\n".join(
+        f"- {get_section_title(section_id)}" for section_id in required_sections
+    )
+    return f"""Venue required sections:
+{section_lines}
+
+You must produce a paper plan that includes these sections in this order.
+For economics and finance papers, do not replace Data / Empirical Strategy / Results / Robustness with generic ML sections such as Method / Experiment / Result."""
+
+
+def format_content_brief_block(
+    content_brief: Dict[str, Any],
+    section_order: Optional[List[str]] = None,
+    max_chars_per_section: int = 360,
+) -> str:
+    if not isinstance(content_brief, dict) or not content_brief:
+        return ""
+
+    ordered_keys: List[str] = []
+    for key in section_order or []:
+        if key in content_brief and key not in ordered_keys:
+            ordered_keys.append(key)
+    for key in content_brief:
+        if key not in ordered_keys:
+            ordered_keys.append(key)
+
+    lines = []
+    for key in ordered_keys:
+        value = _truncate_prompt_value(content_brief.get(key), max_chars_per_section)
+        if value:
+            lines.append(f"{key}: {value}")
+
+    if not lines:
+        return ""
+    return "Content brief by section:\n" + "\n".join(lines)
 
 
 def _next_body_section_type(section_type: str, counts: Dict[str, int]) -> str:
